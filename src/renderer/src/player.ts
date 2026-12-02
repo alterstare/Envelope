@@ -69,6 +69,15 @@ function versionOf(g: TrackGroup, id?: number): TrackVersion {
 
 // Start a track of a work (its chosen version unless `versionId`), resuming
 // where it was left; `at` overrides the start point.
+// 지금 재생: the picture last shown with a track (‹ ›) comes back with it;
+// a track without one keeps the picture on screen
+export function trackImage(work: WorkDetail, groupKey: string): { imgIndex?: number } {
+  const saved = work.groups.find((x) => x.key === groupKey)?.image
+  const images = work.images.length ? work.images : work.cover ? [work.cover] : []
+  const i = saved ? images.indexOf(saved) : -1
+  return i >= 0 ? { imgIndex: i } : {}
+}
+
 export async function play(work: WorkDetail, groupKey: string, opts: { versionId?: number; at?: number; autoplay?: boolean } = {}): Promise<void> {
   if (remote) return fwd('play', work, groupKey, opts)
   const g = groupOf(work, groupKey)
@@ -84,7 +93,8 @@ export async function play(work: WorkDetail, groupKey: string, opts: { versionId
   el.playbackRate = s?.rate ?? 1
   el.src = window.api.mediaUrl(v.path)
   pendingSeek = opts.at ?? (resumeOn() && g.position > RESUME_MIN && !g.finished ? g.position : null)
-  set({ now: { work, groupKey, trackId: v.id }, time: pendingSeek ?? 0, duration: v.duration ?? g.duration ?? 0, subs: null })
+  st().addTab(work.id) // played straight from the library: its LP too
+  set({ now: { work, groupKey, trackId: v.id }, time: pendingSeek ?? 0, duration: v.duration ?? g.duration ?? 0, subs: null, ...trackImage(work, groupKey) })
   void loadSubs(work, groupKey, v.id)
   updateSession(work, g)
   if (opts.autoplay !== false) await el.play().catch(() => set({ playing: false }))

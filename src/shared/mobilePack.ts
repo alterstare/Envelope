@@ -72,6 +72,8 @@ export interface PackWork {
   folderTitle: string
   dlTitle: string | null
   cover: string | null // .envelope/covers/<file>.jpg
+  coverPick?: string | null // 표지 (‹ ›): the picture of the folder the user chose (rel), if any
+  autoCover?: string | null // the cover Envelope would choose itself, when it is a picture of the folder (rel)
   images: string[] // background pictures in the work folder
   addedAt: number
   circle: string | null
@@ -92,6 +94,7 @@ export interface PackWork {
   groups: string[] // group names
   progress: Record<string, PackProgress>
   offsets: Record<string, number>
+  trackImages?: Record<string, string> // group key → the picture last shown with the track in 지금 재생 (rel)
   bookmarks: PackBookmark[]
   tracks: PackTrack[]
 }
@@ -115,6 +118,7 @@ export interface MobileWorkState {
   groups?: string[]
   sePref?: SePref | null
   edition?: string | null
+  cover?: string | null // 표지 (‹ › on the album cover): a picture of the folder (rel); null = automatic
 }
 
 export type MobileEdit =
@@ -123,6 +127,7 @@ export type MobileEdit =
   | { op: 'reset'; at: number; work: string } // 처음부터: progress forgotten
   | { op: 'play'; at: number; work: string } // 감상 횟수 +1
   | { op: 'offset'; at: number; work: string; groupKey: string; offset: number }
+  | { op: 'image'; at: number; work: string; groupKey: string; image: string | null } // 지금 재생 picture of a track (rel)
   | { op: 'bookmark'; at: number; work: string; action: 'add' | 'delete'; groupKey: string; position: number; name?: string }
   | { op: 'group'; at: number; action: 'create' | 'rename' | 'delete'; name: string; to?: string }
 

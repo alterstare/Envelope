@@ -9,7 +9,7 @@ import { stem, trackKey, trackNumber } from '../names/normalize'
 import { workDir } from '../../shared/split'
 
 const SCRIPT_NAME = /台本|daihon|シナリオ|scenario|script|대본|recording|セリフ|せりふ|脚本/i
-const NOT_SCRIPT = /readme|credit|license|作品説明|작품설명|規約|注意|お読み|사용\s*규약|使用/i
+const NOT_SCRIPT = /readme|credit|license|作品説明|작품설명|規約|注意|お読み|사용\s*규약|使用|^envelope-original\./i
 const EXTS = new Set(['.txt', '.pdf', '.docx'])
 
 export async function readScript(path: string): Promise<string> {

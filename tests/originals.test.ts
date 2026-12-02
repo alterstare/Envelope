@@ -1,8 +1,8 @@
-import { existsSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'fs'
+import { existsSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { EnvCore } from '../src/core'
-import { ORIGINALS_FILE } from '../src/core/originals'
+import { ORIGINALS_FILE, ORIGINALS_TXT, parseRecordText } from '../src/core/originals'
 import { cleanup, mp3, tempDir, toMojibake, tree } from './helpers'
 
 afterEach(cleanup)
@@ -91,10 +91,51 @@ describe('원래 이름 기록', () => {
     fresh.close()
   })
 
+  it('leaves the same record as a txt to read: names and the Japanese script, read back without the json', async () => {
+    const { core, id, w, root } = await setup()
+    const now = await renameTranslated(core, id, w)
+    const txt = readFileSync(join(now, ORIGINALS_TXT), 'utf8')
+    expect(txt).toContain('폴더: RJ01000030 お兄ちゃん作品')
+    expect(txt).toContain('mp3/01_はじめに.mp3 ⇒ mp3/01_처음에.mp3')
+    expect(txt).toContain('特典/03_おまけ.mp3') // repaired
+    expect(txt).toContain('## 대본 · mp3/01_はじめに.mp3')
+    expect(txt).toContain('はじめまして')
+    const rec = parseRecordText(txt)!
+    expect(rec.subs[0].vtt).toContain('はじめまして')
+    expect(rec.entries.find((e) => e.orig === 'mp3')?.dir).toBe(true)
+    core.close()
+    // a new install, the json gone: the txt is enough to go back
+    unlinkSync(join(now, ORIGINALS_FILE))
+    const fresh = new EnvCore(tempDir())
+    fresh.saveSettings({ libraryDirs: [root] })
+    await fresh.runScan().done
+    const id2 = fresh.works()[0].id
+    const back = await fresh.planRename([id2], 'original').done
+    expect(back.find((x) => x.work)?.to).toBe(w)
+    expect(back.find((x) => x.from.endsWith('01_처음에.mp3'))?.to).toBe(join(now, 'mp3', '01_はじめに.mp3'))
+    fresh.close()
+  })
+
+  it('leaves the record after 이름 번역 (nothing renamed)', async () => {
+    const root = tempDir()
+    const w = join(root, 'RJ01000031 お姉さん作品')
+    tree(w, { '01_はじめに.mp3': mp3(1) })
+    const tr = { id: 'mock', llm: false, translate: async (lines: string[]) => lines.map((l) => `번역 ${l}`) }
+    const core = new EnvCore(tempDir(), { translator: tr })
+    core.saveSettings({ libraryDirs: [root], allowTextUpload: true })
+    await core.runScan().done
+    expect(existsSync(join(w, ORIGINALS_TXT))).toBe(false)
+    await core.translateWorkNames(core.works()[0].id).done
+    expect(readFileSync(join(w, ORIGINALS_TXT), 'utf8')).toContain('01_はじめに.mp3')
+    expect(existsSync(join(w, ORIGINALS_FILE))).toBe(true)
+    core.close()
+  })
+
   it('does not write into the folder when turned off', async () => {
     const { core, id, w } = await setup({ folder: false })
     const now = await renameTranslated(core, id, w)
     expect(existsSync(join(now, ORIGINALS_FILE))).toBe(false)
+    expect(existsSync(join(now, ORIGINALS_TXT))).toBe(false)
     expect((await core.planRename([id], 'original').done).length).toBeGreaterThan(0) // still kept in the program
     core.close()
   })

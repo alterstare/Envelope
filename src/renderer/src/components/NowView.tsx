@@ -6,6 +6,7 @@ import { attachVideo, seek } from '../player'
 import { cueAt, linesFor, setSubOffset } from '../subs'
 import SubEditor from './SubEditor'
 import MobileNow from './MobileNow'
+import { TrackList } from './WorkPage'
 import { useNarrow, useCoverColour } from './ui'
 import { lyricsTheme } from '../workInfo'
 import {
@@ -14,6 +15,7 @@ import {
   EditIcon,
   FullscreenIcon,
   LibraryMusicIcon,
+  QueueMusicIcon,
   RightPanelCloseIcon,
   RightPanelOpenIcon,
   SubtitlesIcon,
@@ -57,7 +59,16 @@ export function Stage(): JSX.Element {
   const video = g?.versions.find((v) => v.id === now.trackId)?.kind === 'video'
   const images = w.images.length ? w.images : w.cover ? [w.cover] : []
   const img = images.length ? images[((imgIndex % images.length) + images.length) % images.length] : null
-  const step = (d: number): void => useStore.setState({ imgIndex: imgIndex + d })
+  // ‹ ›: the picture shown last stays with the track (comes back when it plays)
+  const step = (d: number): void => {
+    const n = imgIndex + d
+    const path = images[((n % images.length) + images.length) % images.length]
+    useStore.setState({ imgIndex: n })
+    void window.api.setTrackImage(w.id, now.groupKey, path)
+    const cur = useStore.getState().now
+    if (cur?.work.id === w.id)
+      useStore.setState({ now: { ...cur, work: { ...cur.work, groups: cur.work.groups.map((x) => (x.key === now.groupKey ? { ...x, image: path } : x)) } } })
+  }
   const visible = useStore((s) => s.settings?.subsVisible ?? true)
   const { main, second } = linesFor(visible ? subs : null, mode)
   const t = time - (g?.subOffset ?? 0)
@@ -244,10 +255,29 @@ export function SubsToggle(): JSX.Element {
   )
 }
 
+// 목록: the playing work's tracks in place of the full subtitles (the
+// panel opens with it; pressed again = the subtitles back)
+export function TrackListToggle({ className, onOpen }: { className?: string; onOpen?: () => void }): JSX.Element {
+  const on = useStore((s) => s.trackList)
+  return (
+    <button
+      className={`mini icon ${className ?? ''} ${on ? 'on' : ''}`}
+      title={on ? '트랙 목록 닫기' : '트랙 목록 열기'}
+      onClick={() => {
+        useStore.setState({ trackList: !on })
+        if (!on) onOpen?.()
+      }}
+    >
+      <QueueMusicIcon />
+    </button>
+  )
+}
+
 export default function NowView(): JSX.Element {
   const narrow = useNarrow()
   const now = useStore((s) => s.now)
   const editing = useStore((s) => s.editing)
+  const list = useStore((s) => s.trackList)
   const panel = useStore((s) => s.settings?.lyricsPanel ?? true)
   const open = panel || editing
   const colour = useCoverColour(now?.work.cover ?? null) // 전체 자막 in the cover's colour
@@ -279,9 +309,10 @@ export default function NowView(): JSX.Element {
             </div>
             <div className="flat-group">
               <SubsToggle />
+              <TrackListToggle onOpen={() => !panel && void useStore.getState().saveSettings({ lyricsPanel: true })} />
               <button
                 className={`mini icon ${open ? 'on' : ''}`}
-                title={open ? '전체 자막 창 닫기' : '전체 자막 창 열기'}
+                title={open ? (list && !editing ? '트랙 목록 창 닫기' : '전체 자막 창 닫기') : list ? '트랙 목록 창 열기' : '전체 자막 창 열기'}
                 disabled={editing}
                 onClick={() => void useStore.getState().saveSettings({ lyricsPanel: !panel })}
               >
@@ -296,6 +327,8 @@ export default function NowView(): JSX.Element {
         <div className={`nv-panel ${editing ? '' : 'tinted'}`} style={editing ? undefined : tint}>
           {editing ? (
             <SubEditor />
+          ) : list ? (
+            <TrackList w={now.work} />
           ) : (
             <>
               <SubBar />

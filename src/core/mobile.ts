@@ -78,6 +78,8 @@ export function draftPack(db: Db, s: Settings, root: string): DraftPack {
         dlTitle: w.dlTitle,
         cover: null,
         coverSrc: w.cover,
+        coverPick: w.coverPick ? relOf(root, w.coverPick) : null,
+        autoCover: w.autoCover ? relOf(root, w.autoCover) : null,
         images: w.images.map((p) => relOf(root, p)).filter((x): x is string => !!x),
         addedAt: w.addedAt,
         circle: w.circle,
@@ -97,6 +99,12 @@ export function draftPack(db: Db, s: Settings, root: string): DraftPack {
         groups: w.groups,
         progress: w.progress,
         offsets: w.offsets,
+        trackImages: Object.fromEntries(
+          Object.entries(w.trackImages).flatMap(([k, p]) => {
+            const r = relOf(root, p)
+            return r ? [[k, r]] : []
+          })
+        ),
         bookmarks: w.bookmarks,
         tracks: tracks.map(({ path: _p, ...t }) => t)
       }
@@ -228,6 +236,12 @@ export async function applyEdits(db: Db, root: string, files: string[]): Promise
         if (st.rank !== undefined) library.setRank(db, [id], st.rank)
         if (st.sePref !== undefined) db.prepare('UPDATE works SET se_pref = ? WHERE id = ?').run(st.sePref as SePref | null, id)
         if (st.edition !== undefined) db.prepare('UPDATE works SET edition = ? WHERE id = ?').run(st.edition, id)
+        // 표지: a picture of the folder by its rel ('' / null = automatic)
+        if (st.cover !== undefined) {
+          const row = db.prepare('SELECT cover_path, dl_cover, images_json FROM works WHERE id = ?').get(id) as { cover_path: string | null; dl_cover: string | null; images_json: string }
+          const pick = st.cover ? library.coverCandidates(row).find((p) => relOf(root, p)?.toLowerCase() === st.cover!.toLowerCase()) : undefined
+          db.prepare('UPDATE works SET cover_pick = ? WHERE id = ?').run(pick ?? null, id)
+        }
         if (st.groups) {
           const want = new Set(st.groups.map((g) => groupId(db, g)))
           const have = (db.prepare('SELECT group_id AS g FROM work_groups WHERE work_id = ?').all(id) as { g: number }[]).map((r) => r.g)
@@ -251,6 +265,10 @@ export async function applyEdits(db: Db, root: string, files: string[]): Promise
         library.countPlay(db, id)
       } else if (e.op === 'offset') {
         library.setSubOffset(db, id, e.groupKey, e.offset)
+      } else if (e.op === 'image') {
+        const row = db.prepare('SELECT cover_path, dl_cover, images_json FROM works WHERE id = ?').get(id) as { cover_path: string | null; dl_cover: string | null; images_json: string }
+        const pick = e.image ? library.coverCandidates(row).find((p) => relOf(root, p)?.toLowerCase() === e.image!.toLowerCase()) : undefined
+        library.setTrackImage(db, id, e.groupKey, pick ?? null)
       } else if (e.op === 'bookmark') {
         const marks = library.listBookmarks(db, id)
         if (e.action === 'add') {

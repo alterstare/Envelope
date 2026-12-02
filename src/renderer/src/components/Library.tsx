@@ -83,7 +83,21 @@ function tick(m: Record<string, boolean>, k: string, on: boolean): Record<string
   return next
 }
 
-function passes(w: WorkSummary, f: LibFilter): boolean {
+// 폴더 분류: the library folder a work is in (the deepest one its folder is
+// under; '' = none of them). A single-file work's path is <folder>|<code>.
+const normPath = (p: string): string => p.split('|')[0].replace(/[\\/]+/g, '\\').replace(/\\+$/, '').toLowerCase()
+function workFolder(w: WorkSummary, roots: string[]): string {
+  const p = normPath(w.path)
+  let best = ''
+  for (const r of roots) {
+    const n = normPath(r)
+    if (p.startsWith(n + '\\') && n.length > normPath(best).length) best = r
+  }
+  return best
+}
+
+function passes(w: WorkSummary, f: LibFilter, roots: string[]): boolean {
+  if (f.folders[workFolder(w, roots)] === false) return false
   if (f.favorites && !w.favorite) return false
   if (!f.listen[listenState(w)]) return false
   if (f.voice[w.content.voice] === false) return false
@@ -390,12 +404,21 @@ export default function Library(): JSX.Element {
     void loadWorks()
   }, [loadWorks, settings?.libSort, settings?.libDir, settings?.formatPref, settings?.sePref])
 
+  const roots = useMemo(() => settings?.libraryDirs ?? [], [settings?.libraryDirs])
+  const folderCounts = useMemo(() => {
+    const n: Record<string, number> = {}
+    for (const w of works) {
+      const f = workFolder(w, roots)
+      n[f] = (n[f] ?? 0) + 1
+    }
+    return n
+  }, [works, roots])
   const list = useMemo(() => {
     const q = query.trim().normalize('NFKC').toLowerCase()
     const text = (w: WorkSummary): string =>
       [w.code, w.title, w.folderTitle, w.circle, ...w.voices, ...w.tags.flatMap((t) => [t.ko, t.ja])].filter(Boolean).join(' ').normalize('NFKC').toLowerCase()
-    return works.filter((w) => passes(w, filter) && (!q || text(w).includes(q)))
-  }, [works, query, filter])
+    return works.filter((w) => passes(w, filter, roots) && (!q || text(w).includes(q)))
+  }, [works, query, filter, roots])
   // pages of pageSize (Halftone); the page is kept while the list stays the
   // same (search / filters / sort / size), and goes back to 1 when it changes
   const pageSize = Math.max(1, settings?.pageSize ?? 50)
@@ -493,6 +516,19 @@ export default function Library(): JSX.Element {
       )}
     </>
   )
+  const folderRows = [...roots, ...(folderCounts[''] ? [''] : [])]
+  const folderChecks = (
+    <>
+      {folderRows.length === 0 && <div className="hint panel-hint">설정에서 라이브러리 폴더를 추가하세요.</div>}
+      {folderRows.map((f) => (
+        <Check key={f} checked={filter.folders[f] !== false} onChange={(b) => setFilter({ folders: tick(filter.folders, f, b) })}>
+          <span title={f || '라이브러리 폴더 밖에 있는 작품'}>{f ? (f.split(/[\\/]/).filter(Boolean).pop() ?? f) : '그 밖의 폴더'}</span>{' '}
+          <span className="hint">{folderCounts[f] ?? 0}</span>
+        </Check>
+      ))}
+    </>
+  )
+  const folderActive = folderRows.some((f) => filter.folders[f] === false)
   const listenActive = !Object.values(filter.listen).every(Boolean)
   const langActive = Object.values(filter.content).includes(false) || Object.values(filter.voice).includes(false)
   const ageActive = !Object.values(filter.age).every(Boolean)
@@ -510,9 +546,12 @@ export default function Library(): JSX.Element {
       <ChipMenu label="그룹 분류" active={groupActive}>
         {groupChecks}
       </ChipMenu>
+      <ChipMenu label="폴더 분류" active={folderActive}>
+        {folderChecks}
+      </ChipMenu>
     </>
   )
-  const anyFilter = listenActive || langActive || ageActive || groupActive
+  const anyFilter = listenActive || langActive || ageActive || groupActive || folderActive
   return (
     <div className={`home ${oneCol ? 'one-col' : ''} ${compactCards ? 'compact-cards' : ''}`} ref={homeRef} onScroll={(e) => !restoring.current && saveAnchor(e.currentTarget)}>
       <FloatSearch
@@ -543,7 +582,7 @@ export default function Library(): JSX.Element {
             {tight ? (
               <button
                 className={`search-filter ${anyFilter ? 'on' : ''} ${filterPop.open ? 'open' : ''}`}
-                title="분류 (듣기 상태 · 언어 · 자막 · 그룹)"
+                title="분류 (듣기 상태 · 언어 · 자막 · 그룹 · 폴더)"
                 onClick={(e) => (e.preventDefault(), filterPop.toggle(e.currentTarget))}
               >
                 <FilterAltIcon />
@@ -622,6 +661,10 @@ export default function Library(): JSX.Element {
               <section>
                 <h4>그룹 분류</h4>
                 {groupChecks}
+              </section>
+              <section>
+                <h4>폴더 분류</h4>
+                {folderChecks}
               </section>
             </div>
           </Popover>

@@ -286,7 +286,7 @@ export default function SettingsView(): JSX.Element | null {
           </Row>
           <Row
             label="원래 이름 기록"
-            hint="처음 스캔했을 때의 일본어 이름(깨진 이름은 복구한 일본어)과 일본어 자막을 프로그램 안에 기록해 두고, 파일 정리 › 폴더 변경을 실행한 작품 폴더에는 envelope-original.json으로도 남깁니다. 되돌리기: 파일 정리 › 이름 › 폴더 변경 › 기록한 원래 이름, 자막 › 프로그램 내 변경 › 기록한 일본어 자막 되살리기."
+            hint="처음 스캔했을 때의 일본어 이름(깨진 이름은 복구한 일본어)과 일본어 자막을 프로그램 안에 기록해 두고, 폴더 변경 · 이름 번역 · 자막 생성 및 번역을 한 작품 폴더에는 envelope-original.json과 envelope-original.txt(이름과 일본어 대본을 글로 — 열어서 확인 가능)로도 남깁니다. 되돌리기: 파일 정리 › 이름 › 폴더 변경 › 기록한 원래 이름, 자막 › 프로그램 내 변경 › 기록한 일본어 자막 되살리기."
           >
             <Seg
               value={s.originalsInFolder ? 'on' : 'off'}

@@ -149,9 +149,30 @@ export function shownTitle(w: { title: string; code: string | null; dl_title: st
 export const coverSourceOf = (w: { cover_pref?: string | null }, s: Settings): 'folder' | 'dlsite' =>
   w.cover_pref === 'dlsite' || w.cover_pref === 'folder' ? w.cover_pref : s.coverSource
 
-// The cover shown: DLsite's when chosen (or when the folder has no picture).
-export function shownCover(w: { cover_path: string | null; dl_cover: string | null; cover_pref?: string | null }, s: Settings): string | null {
+// The cover chosen automatically: DLsite's when chosen (or when the folder has
+// no picture), else the folder's.
+export function autoCover(w: { cover_path: string | null; dl_cover: string | null; cover_pref?: string | null }, s: Settings): string | null {
   return (coverSourceOf(w, s) === 'dlsite' && w.dl_cover) || w.cover_path || w.dl_cover
+}
+
+// Pictures a work's cover can be (표지 고르기): the folder's cover and
+// pictures, then the DLsite cover.
+export function coverCandidates(w: { cover_path: string | null; dl_cover: string | null; images_json?: string }): string[] {
+  const all = [w.cover_path, ...(JSON.parse(w.images_json ?? '[]') as string[]), w.dl_cover].filter((x): x is string => !!x)
+  return [...new Set(all)]
+}
+
+// The user's pick while it is still one of the work's pictures.
+export function pickedCover(w: { cover_path: string | null; dl_cover: string | null; images_json?: string; cover_pick?: string | null }): string | null {
+  return w.cover_pick && coverCandidates(w).includes(w.cover_pick) ? w.cover_pick : null
+}
+
+// The cover shown: the user's pick, else the automatic one.
+export function shownCover(
+  w: { cover_path: string | null; dl_cover: string | null; cover_pref?: string | null; images_json?: string; cover_pick?: string | null },
+  s: Settings
+): string | null {
+  return pickedCover(w) ?? autoCover(w, s)
 }
 
 // ---- reading ----
@@ -201,6 +222,7 @@ interface WorkRow {
   dl_age: string | null
   dl_cover: string | null
   cover_pref: string | null
+  cover_pick: string | null
   dl_at: number | null
 }
 
@@ -356,6 +378,25 @@ function offsetsOf(db: Db, workId?: number): Map<number, Map<string, number>> {
   return out
 }
 
+// 지금 재생: the picture last shown with each track (group key → path)
+function trackImagesOf(db: Db, workId?: number): Map<number, Map<string, string>> {
+  const rows = (
+    workId === undefined
+      ? db.prepare('SELECT work_id, group_key, image FROM track_prefs WHERE image IS NOT NULL').all()
+      : db.prepare('SELECT work_id, group_key, image FROM track_prefs WHERE image IS NOT NULL AND work_id = ?').all(workId)
+  ) as { work_id: number; group_key: string; image: string }[]
+  const out = new Map<number, Map<string, string>>()
+  for (const [id, rs] of byWork(rows)) out.set(id, new Map(rs.map((r) => [r.group_key, r.image])))
+  return out
+}
+
+export function setTrackImage(db: Db, workId: number, groupKey: string, image: string | null): void {
+  db.prepare(
+    `INSERT INTO track_prefs (work_id, group_key, image) VALUES (?, ?, ?)
+     ON CONFLICT(work_id, group_key) DO UPDATE SET image = excluded.image`
+  ).run(workId, groupKey, image)
+}
+
 function groupIdsOf(db: Db, workId?: number): Map<number, number[]> {
   const rows = (
     workId === undefined
@@ -475,6 +516,8 @@ export function workDetail(db: Db, id: number, s: Settings): WorkDetail | null {
   const tracks = withAppSubs(db, db.prepare('SELECT * FROM tracks WHERE work_id = ?').all(id) as TrackRow[])
   const names = shownNames(db, s)
   const { groups, editions, edition } = buildGroups(w, tracks, progressOf(db, id).get(id) ?? new Map(), offsetsOf(db, id).get(id) ?? new Map(), s, names)
+  const trackImages = trackImagesOf(db, id).get(id)
+  for (const g of groups) g.image = trackImages?.get(g.key) ?? null
   return {
     id: w.id,
     path: w.path,
@@ -662,6 +705,8 @@ export interface MobileWorkRow {
   folderTitle: string
   dlTitle: string | null
   cover: string | null // shown cover (absolute)
+  coverPick: string | null // the user's pick (absolute), if any
+  autoCover: string | null // the cover chosen automatically (absolute)
   images: string[]
   addedAt: number
   circle: string | null
@@ -681,6 +726,7 @@ export interface MobileWorkRow {
   groups: string[]
   progress: Record<string, { position: number; duration: number | null; at: number }>
   offsets: Record<string, number>
+  trackImages: Record<string, string> // group key → picture last shown with it (absolute)
   bookmarks: { groupKey: string; position: number; name: string; createdAt: number }[]
   tracks: {
     id: number
@@ -722,6 +768,7 @@ export function mobileWorkRows(db: Db, s: Settings, root: string): MobileWorkRow
     progress.set(r.work_id, m)
   }
   const offsets = offsetsOf(db)
+  const trackImages = trackImagesOf(db)
   const groupNames = new Map((db.prepare('SELECT id, name FROM groups').all() as { id: number; name: string }[]).map((g) => [g.id, g.name]))
   const groupIds = groupIdsOf(db)
   const appLangs = appLangsOf(db)
@@ -746,6 +793,8 @@ export function mobileWorkRows(db: Db, s: Settings, root: string): MobileWorkRow
     folderTitle: w.title,
     dlTitle: w.dl_title,
     cover: shownCover(w, s),
+    coverPick: pickedCover(w),
+    autoCover: autoCover(w, s),
     images: JSON.parse(w.images_json) as string[],
     addedAt: w.added_at,
     circle: w.dl_circle,
@@ -765,6 +814,7 @@ export function mobileWorkRows(db: Db, s: Settings, root: string): MobileWorkRow
     groups: (groupIds.get(w.id) ?? []).map((g) => groupNames.get(g)).filter((x): x is string => !!x),
     progress: progress.get(w.id) ?? {},
     offsets: Object.fromEntries(offsets.get(w.id) ?? new Map()),
+    trackImages: Object.fromEntries(trackImages.get(w.id) ?? new Map()),
     bookmarks: marks.get(w.id) ?? [],
     tracks: (tracks.get(w.id) ?? []).map((t) => ({
       id: t.id,

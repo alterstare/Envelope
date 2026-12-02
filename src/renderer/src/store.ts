@@ -37,6 +37,7 @@ export interface LibFilter {
   age: Record<'r18' | 'general' | 'unknown', boolean> // 연령 분류
   groups: number[] | null // null = all; [] + ungrouped
   ungrouped: boolean
+  folders: Record<string, boolean> // 폴더 분류: library folder ('' = 그 밖) (missing = shown)
 }
 
 export const ALL_FILTER: LibFilter = {
@@ -46,7 +47,8 @@ export const ALL_FILTER: LibFilter = {
   voice: {},
   age: { r18: true, general: true, unknown: true },
   groups: null,
-  ungrouped: true
+  ungrouped: true,
+  folders: {}
 }
 
 export interface State {
@@ -66,6 +68,7 @@ export interface State {
   imgIndex: number
   subs: Subs | null
   editing: boolean // subtitle editor open
+  trackList: boolean // 지금 재생: the track list in place of the full subtitles (big: right panel; small: over the picture)
   scan: ProgressEvent | null
   job: ProgressEvent | null // other background work (file tools)
   jobs: ProgressEvent[] // every job of this session, newest first (파일 정리 › 작업)
@@ -93,6 +96,7 @@ export interface State {
   saveSettings: (p: Partial<Settings>) => Promise<void>
   loadWorks: () => Promise<void>
   loadGroups: () => Promise<void>
+  addTab: (id: number) => void
   openWork: (id: number) => Promise<void>
   refreshWork: (id?: number) => Promise<void>
   patchWork: (id: number, p: Partial<WorkSummary & WorkDetail>) => void
@@ -129,6 +133,7 @@ export const useStore = create<State>((set, get) => ({
   imgIndex: 0,
   subs: null,
   editing: false,
+  trackList: false,
   scan: null,
   job: null,
   jobs: [],
@@ -167,17 +172,19 @@ export const useStore = create<State>((set, get) => ({
   loadWorks: async () => set({ works: await window.api.works() }),
   loadGroups: async () => set({ groups: await window.api.groups() }),
   // Opens (and adds) the work's LP tab.
+  // a work opened or played gets its LP (after the one shown, else at the end)
+  addTab: (id) => {
+    const { tabs, shown } = get()
+    if (tabs.includes(id)) return
+    const at = shown ? tabs.indexOf(shown.id) : -1
+    set({ tabs: at < 0 ? [...tabs, id] : [...tabs.slice(0, at + 1), id, ...tabs.slice(at + 1)] })
+    saveTabs()
+  },
   openWork: async (id) => {
     if (held(() => void get().openWork(id))) return
     const w = await window.api.work(id)
     if (!w) return
-    const { tabs, shown } = get()
-    if (!tabs.includes(id)) {
-      const at = shown ? tabs.indexOf(shown.id) : -1
-      const next = at < 0 ? [...tabs, id] : [...tabs.slice(0, at + 1), id, ...tabs.slice(at + 1)]
-      set({ tabs: next })
-      saveTabs()
-    }
+    get().addTab(id)
     set({ shown: w, view: 'work', editing: false })
     record('work', id)
   },

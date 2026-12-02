@@ -25,7 +25,7 @@ export interface Settings {
   mp3Bitrate: 192 | 256 | 320 // wav → mp3
   coverSquare: boolean // ID3 cover cropped square (else whole picture)
   coverSkipExisting: boolean // leave mp3s that already have a cover
-  originalsInFolder: boolean // 폴더 변경 also leaves the 원래 이름 기록 in the work folder (envelope-original.json)
+  originalsInFolder: boolean // 폴더 변경 · 이름 번역 · 자동/대본 자막 also leave the 원래 이름 기록 in the work folder (envelope-original.json + .txt)
   shortcuts: Partial<Record<string, string[]>> // user overrides (shared/shortcuts.ts)
   tabSide: 'left' | 'right' // LP tab bar
   miniOnTop: boolean // 최소화 모드 stays over other windows
@@ -116,6 +116,14 @@ export interface SubFile {
 }
 export type TrackRole = 'main' | 'extra' | 'sample'
 
+// 표지 (‹ › on the album cover): the pictures a work's cover can be (absolute paths)
+export interface CoverChoices {
+  images: string[] // the folder's cover and pictures, then the DLsite cover
+  auto: string | null // what Envelope chooses itself
+  pick: string | null // the user's choice (null = automatic)
+  dlsite: string | null // which of them is the DLsite cover
+}
+
 export interface WorkSummary {
   id: number
   path: string
@@ -177,6 +185,7 @@ export interface TrackGroup {
   duration: number | null
   finished: boolean
   subOffset: number // s, added to subtitle times
+  image?: string | null // 지금 재생: the picture last shown with this track (‹ ›)
   originalTitle?: string // when a translated name is shown
 }
 

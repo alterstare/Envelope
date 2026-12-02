@@ -3,17 +3,19 @@
 // its Japanese subtitles, so they can be put back after renaming (번역한 이름)
 // or redoing subtitles. Kept in the program (table `originals`) from the first
 // scan on, never overwritten — only names / subtitles not seen before are
-// added. A folder change (파일 정리 › 폴더 변경) also leaves the record in the
-// work folder as envelope-original.json (설정; that file is read back when the
-// program has no record, e.g. after reinstalling).
+// added. A folder change (파일 정리 › 폴더 변경), 이름 번역 and 자동 · 대본
+// 자막 also leave the record in the work folder (설정) as envelope-original.json
+// and envelope-original.txt — the same for people: names and the Japanese
+// script as text. Either is read back when the program has no record (e.g.
+// after reinstalling), the json first.
 import { promises as fs } from 'fs'
 import { basename, dirname, extname, join, relative, sep } from 'path'
 import type { Db } from './db'
-import { ORIGINALS_FILE, workEntries } from './tools'
+import { ORIGINALS_FILE, ORIGINALS_TXT, isRecordFile, workEntries } from './tools'
 import { decodeText, parseSubtitle, toVtt } from './subtitle'
 import { splitCode } from '../shared/split'
 
-export { ORIGINALS_FILE }
+export { ORIGINALS_FILE, ORIGINALS_TXT }
 
 export interface OrigEntry {
   orig: string // relative path in the original names ("/" between parts)
@@ -45,7 +47,7 @@ const rel = (root: string, p: string): string => slash(relative(root, p))
 
 // What the work looks like now, its names repaired.
 async function snapshot(workPath: string): Promise<{ folder: string; entries: OrigEntry[] }> {
-  const all = (await workEntries({ path: workPath })).filter((e) => basename(e.path) !== ORIGINALS_FILE)
+  const all = (await workEntries({ path: workPath })).filter((e) => !isRecordFile(basename(e.path)))
   const fixedOf = new Map(all.map((e) => [e.path, e.fixed]))
   const origOf = (p: string): string => {
     const parts: string[] = []
@@ -70,7 +72,7 @@ async function snapshot(workPath: string): Promise<{ folder: string; entries: Or
 // last left them, else (files) by size + date — a file renamed elsewhere.
 // Folders not matched themselves follow from the files inside them.
 export async function matchRecord(rec: OrigRecord, workPath: string): Promise<Map<string, string>> {
-  const now = (await workEntries({ path: workPath })).filter((e) => e.depth >= 0 && basename(e.path) !== ORIGINALS_FILE)
+  const now = (await workEntries({ path: workPath })).filter((e) => e.depth >= 0 && !isRecordFile(basename(e.path)))
   const out = new Map<string, string>() // current relative path → original relative path
   const used = new Set<OrigEntry>()
   const byCur = new Map(rec.entries.map((e) => [e.cur, e]))
@@ -132,10 +134,95 @@ function storeRecord(db: Db, workId: number, rec: OrigRecord): void {
 async function readFolderRecord(workPath: string): Promise<OrigRecord | null> {
   try {
     const r = JSON.parse(await fs.readFile(join(workPath, ORIGINALS_FILE), 'utf8')) as OrigRecord
-    return r?.app === 'Envelope' && Array.isArray(r.entries) ? { ...r, subs: r.subs ?? [] } : null
+    if (r?.app === 'Envelope' && Array.isArray(r.entries)) return { ...r, subs: r.subs ?? [] }
+  } catch {
+    // none (or broken): the txt
+  }
+  try {
+    return parseRecordText(decodeText(await fs.readFile(join(workPath, ORIGINALS_TXT))))
   } catch {
     return null
   }
+}
+
+// ---- the txt: the record as text (names, the Japanese script) ----
+
+const TXT_TITLE = 'Envelope — 원래 이름 · 대본 기록'
+const TXT_ABOUT = [
+  '이 작품의 원래 이름(깨진 이름은 복구한 일본어)과 일본어 대본(자막)입니다.',
+  'Envelope › 파일 정리 › 이름 › 폴더 변경 › 기록한 원래 이름, 자막 › 기록한 일본어 자막 되살리기로 되돌릴 수 있습니다.',
+  '같은 내용이 envelope-original.json에도 있습니다. 지우지 마세요.'
+]
+const H_WORK = '## 작품'
+const H_NAMES = '## 이름'
+const H_SUB = '## 대본 · '
+const ARROW = ' ⇒ '
+const W_FOLDER = '폴더: '
+const W_TITLE = '제목: '
+const W_CODE = '코드: '
+const W_DL = 'DLsite 제목: '
+
+const pad = (n: number): string => String(n).padStart(2, '0')
+const when = (ms: number): string => {
+  const d = new Date(ms)
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+// a vtt's cues only (no WEBVTT header, no NOTE blocks)
+const cuesOf = (vtt: string): string =>
+  vtt
+    .replace(/\r\n?/g, '\n')
+    .split(/\n{2,}/)
+    .filter((b) => b.trim() && !/^(WEBVTT|NOTE)\b/.test(b.trim()))
+    .join('\n\n')
+
+export function recordText(rec: OrigRecord): string {
+  const out = [TXT_TITLE, ...TXT_ABOUT, `기록: ${when(rec.recordedAt)}`, '', H_WORK, W_FOLDER + rec.work.folder, W_TITLE + rec.work.title]
+  if (rec.work.code) out.push(W_CODE + rec.work.code)
+  if (rec.work.dlTitle) out.push(W_DL + rec.work.dlTitle)
+  out.push('', `${H_NAMES} (원래 이름${ARROW}지금 이름 — 그대로인 것은 원래 이름만, 폴더는 / 로 끝남)`)
+  const tail = (e: OrigEntry, p: string): string => p + (e.dir ? '/' : '')
+  for (const e of [...rec.entries].sort((a, b) => a.orig.localeCompare(b.orig)))
+    out.push(e.cur === e.orig ? tail(e, e.orig) : tail(e, e.orig) + ARROW + tail(e, e.cur))
+  for (const s of rec.subs) out.push('', H_SUB + s.file, cuesOf(s.vtt))
+  return out.join('\r\n').replace(/\r?\n/g, '\r\n') + '\r\n'
+}
+
+export function parseRecordText(text: string): OrigRecord | null {
+  const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/)
+  if (lines[0]?.trim() !== TXT_TITLE) return null
+  const rec: OrigRecord = { app: 'Envelope', version: 1, about: ABOUT, recordedAt: Date.now(), work: { folder: '', title: '', code: null, dlTitle: null }, entries: [], subs: [] }
+  let part: 'head' | 'work' | 'names' | 'sub' = 'head'
+  let sub: string[] = []
+  const endSub = (): void => {
+    if (part === 'sub') rec.subs[rec.subs.length - 1].vtt = `WEBVTT\n\n${sub.join('\n').trim()}\n`
+    sub = []
+  }
+  for (const line of lines) {
+    if (line.startsWith('## ')) {
+      endSub()
+      if (line === H_WORK) part = 'work'
+      else if (line.startsWith(H_NAMES)) part = 'names'
+      else if (line.startsWith(H_SUB)) {
+        part = 'sub'
+        rec.subs.push({ file: line.slice(H_SUB.length), lang: 'ja', vtt: '' })
+      }
+      continue
+    }
+    if (part === 'sub') sub.push(line)
+    else if (part === 'work') {
+      if (line.startsWith(W_FOLDER)) rec.work.folder = line.slice(W_FOLDER.length)
+      else if (line.startsWith(W_TITLE)) rec.work.title = line.slice(W_TITLE.length)
+      else if (line.startsWith(W_CODE)) rec.work.code = line.slice(W_CODE.length)
+      else if (line.startsWith(W_DL)) rec.work.dlTitle = line.slice(W_DL.length)
+    } else if (part === 'names' && line.trim()) {
+      const [o, c = o] = line.split(ARROW)
+      const dir = o.endsWith('/')
+      const cut = (p: string): string => (p.endsWith('/') ? p.slice(0, -1) : p)
+      rec.entries.push({ orig: cut(o), cur: cut(c), dir })
+    }
+  }
+  endSub()
+  return rec.work.folder && rec.entries.length ? rec : null
 }
 
 // The Japanese subtitles each track has now (files next to it, then the
@@ -239,12 +326,14 @@ export function moveRecords(db: Db, map: (p: string) => string): void {
   }
 }
 
-// Leave the record in the work folder (a folder change was made there).
+// Leave the record in the work folder (a folder change, 이름 번역 or 자막 made
+// there): the json and the txt. A split work's folder is shared — none.
 export async function writeFolderRecord(db: Db, workId: number): Promise<void> {
   const w = db.prepare('SELECT path FROM works WHERE id = ?').get(workId) as { path: string } | undefined
   const rec = loadRecord(db, workId)
-  if (!w || !rec) return
+  if (!w || !rec || splitCode(w.path)) return
   await fs.writeFile(join(w.path, ORIGINALS_FILE), JSON.stringify(rec, null, 2), 'utf8')
+  await fs.writeFile(join(w.path, ORIGINALS_TXT), '\uFEFF' + recordText(rec), 'utf8')
 }
 
 // The original name each current folder / file goes back to (absolute path →

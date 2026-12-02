@@ -204,6 +204,16 @@ export const MIGRATIONS: string[] = [
   // v16: 감상 횟수 — playback of the work started (정렬 › 감상 횟수)
   `
   ALTER TABLE works ADD COLUMN play_count INTEGER NOT NULL DEFAULT 0;
+  `,
+  // v17: 표지 고르기 — the picture the user chose as the cover (one of the
+  // folder's pictures or the DLsite cover; NULL = chosen automatically)
+  `
+  ALTER TABLE works ADD COLUMN cover_pick TEXT;
+  `,
+  // v18: the picture last shown with a track in 지금 재생 (‹ ›), shown again
+  // when the track plays
+  `
+  ALTER TABLE track_prefs ADD COLUMN image TEXT;
   `
 ]
 

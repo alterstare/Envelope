@@ -250,6 +250,14 @@ describe('folders of single-file works (codes in the file names)', () => {
     expect(splitByTrackCode({ ...base, tracks: [t('01RJ222673'), t('02RJ222673')] })).toBeNull()
     expect(splitByTrackCode({ ...base, code: 'RJ01000001', tracks: [t('01RJ222673'), t('02RJ231941')] })).toBeNull()
     expect(splitByTrackCode({ ...base, tracks: [t('01RJ222673'), t('02RJ231941'), t('03'), t('04')] })).toBeNull()
+    // a digit right before the code: still that code, not the folder work
+    const glued = splitByTrackCode({ ...base, tracks: [t('19M.くちゅくちゅ'), t('62S.本体セックス2RJ265846'), t('264S.目の前で3RJ177741'), t('265S.目の前で4RJ177741'), t('01M.愛海のRJ222673')] })!
+    expect(glued.map((p) => [p.code, p.title, p.tracks.length])).toEqual([
+      ['RJ265846', '本体セックス2', 1],
+      ['RJ177741', '目の前で3', 2],
+      ['RJ222673', '愛海の', 1],
+      [null, '1〜99', 1]
+    ])
   })
 
   it('scans them as works, takes the files over from the old folder work and back', async () => {

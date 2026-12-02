@@ -1,4 +1,4 @@
-import type { AppInfo, CoverItem, Cue, DupGroup, Group, SetAsideItem, HistoryEntry, ProgressEvent, RenameItem, SePref, Settings, SubLang, SubtitleText, ToolResult, UndoResult, WavItem, WorkDetail, WorkSummary, AutoSubOptions, EngineStatus, GlossaryEntry, ScriptPreview, ScriptSource, ScriptSubOptions, WhisperModelId, NameStatus, SubExportItem, CoverSaveItem } from './types'
+import type { AppInfo, CoverChoices, CoverItem, Cue, DupGroup, Group, SetAsideItem, HistoryEntry, ProgressEvent, RenameItem, SePref, Settings, SubLang, SubtitleText, ToolResult, UndoResult, WavItem, WorkDetail, WorkSummary, AutoSubOptions, EngineStatus, GlossaryEntry, ScriptPreview, ScriptSource, ScriptSubOptions, WhisperModelId, NameStatus, SubExportItem, CoverSaveItem } from './types'
 
 export const IPC = {
   appInfo: 'env:app:info',
@@ -85,6 +85,9 @@ export const IPC = {
   translateNamesOf: 'env:translate:namesOf',
   nameStatus: 'env:translate:nameStatus',
   setCoverPref: 'env:library:coverPref',
+  coverChoices: 'env:library:coverChoices',
+  setCoverPick: 'env:library:coverPick',
+  setTrackImage: 'env:library:trackImage',
   findScripts: 'env:script:find',
   pickScript: 'env:script:pick',
   previewScript: 'env:script:preview',
@@ -246,6 +249,11 @@ export interface Api {
   translateNamesOf: (workIds: number[], onlyMissing: boolean, foldersOnly?: boolean) => Promise<JobSummary> // one job per work
   nameStatus: (workIds: number[] | null, foldersOnly?: boolean) => Promise<NameStatus[]>
   setCoverPref: (workIds: number[], pref: 'folder' | 'dlsite' | null) => Promise<void>
+  // 표지: the pictures a work's cover can be, and the pick (null = automatic)
+  coverChoices: (workId: number) => Promise<CoverChoices | null>
+  setCoverPick: (workId: number, path: string | null) => Promise<void>
+  // 지금 재생: the picture last shown with a track
+  setTrackImage: (workId: number, groupKey: string, path: string | null) => Promise<void>
   // 대본 기반 자막 (Phase 6)
   findScripts: (workId: number) => Promise<ScriptSource[]>
   // 파일 고르기…: any txt / pdf / docx as the work's script (null = cancelled)

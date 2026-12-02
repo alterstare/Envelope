@@ -359,7 +359,10 @@ export function safeName(name: string): string {
 }
 
 // 원래 이름 기록 left in a work folder (core/originals.ts): not part of the work.
+// The txt is the same record for people to read (and is read back too).
 export const ORIGINALS_FILE = 'envelope-original.json'
+export const ORIGINALS_TXT = 'envelope-original.txt'
+export const isRecordFile = (name: string): boolean => name === ORIGINALS_FILE || name === ORIGINALS_TXT
 
 // Every folder and file of a work, its repaired name (lost characters filled
 // from the title and the other names), deepest first; the work folder last.
@@ -384,7 +387,7 @@ export async function workEntries(w: { path: string }): Promise<WorkEntry[]> {
     for (let k = 0; k < list.length; k++) {
       const e = list[k]
       if (!e.isDirectory() && !e.isFile()) continue
-      if (e.name === ORIGINALS_FILE) continue
+      if (isRecordFile(e.name)) continue
       const p = join(dir, e.name)
       raw.push({ path: p, dir: e.isDirectory(), name: e.name, fixed: fixed[k].text, depth, moji: fixed[k].mojibake })
       if (e.isDirectory()) await walk(p, depth + 1, fixed[k].mojibake)

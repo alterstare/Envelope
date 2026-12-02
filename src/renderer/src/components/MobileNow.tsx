@@ -7,7 +7,8 @@ import { useState } from 'react'
 import type { JSX } from 'react'
 import { useStore } from '../store'
 import { media, next, prev, seek, skip, toggle } from '../player'
-import { Lyrics, Stage, SubBar, SubsToggle } from './NowView'
+import { Lyrics, Stage, SubBar, SubsToggle, TrackListToggle } from './NowView'
+import { TrackList } from './WorkPage'
 import { RateControl, SeekBar, SleepControl, Volume } from './NowBar'
 import SubEditor from './SubEditor'
 import { BookmarkButton } from './Bookmarks'
@@ -92,9 +93,14 @@ function Utility({ lyr, setLyr }: { lyr: boolean; setLyr: (b: boolean) => void }
       <div className="flat-group">
         <BookmarkButton className="tb" />
         <SubsToggle />
-        <button className={`mini icon tb ${lyr ? 'on' : ''}`} title={lyr ? '전체 자막 닫기' : '전체 자막 열기'} onClick={() => setLyr(!lyr)}>
+        <button
+          className={`mini icon tb ${lyr ? 'on' : ''}`}
+          title={lyr ? '전체 자막 닫기' : '전체 자막 열기'}
+          onClick={() => (setLyr(!lyr), useStore.setState({ trackList: false }))}
+        >
           <LyricsIcon />
         </button>
+        <TrackListToggle className="tb" onOpen={() => setLyr(false)} />
         <Volume />
       </div>
     </div>
@@ -252,6 +258,8 @@ export default function MobileNow(): JSX.Element {
   const editing = useStore((s) => s.editing)
   const [lyr, setLyr] = useState(false) // 전체 자막 in place of the picture
   const lyrEx = useExit(lyr, SHEET_MS) // slides up in / down out
+  const list = useStore((s) => s.trackList) // 목록, the same place
+  const listEx = useExit(list, SHEET_MS)
   const editEx = useExit(editing, SHEET_MS)
   const w = now.work
   const g = w.groups.find((x) => x.key === now.groupKey)
@@ -273,9 +281,9 @@ export default function MobileNow(): JSX.Element {
         </header>
 
         {/* the picture, or the full subtitles in its place; ♥ shows on hover */}
-        <div className={`mn-art ${lyr ? 'lyr' : ''}`}>
+        <div className={`mn-art ${lyr || list ? 'lyr' : ''}`}>
           <Stage />
-          {!lyr && (
+          {!lyr && !list && (
             <div className={`art-tools flat-group ${fav || groupIds.length ? 'keep' : ''}`}>
               <GroupButton id={w.id} groupIds={groupIds} />
               <FavButton id={w.id} on={fav} />
@@ -285,6 +293,11 @@ export default function MobileNow(): JSX.Element {
             <div className={`mn-art-lyrics tinted ${lyrEx.leaving ? 'leaving' : ''}`} style={lyricsTheme(colour)}>
               <SubBar />
               <Lyrics />
+            </div>
+          )}
+          {listEx.mounted && (
+            <div className={`mn-art-lyrics mn-art-tracks tinted ${listEx.leaving ? 'leaving' : ''}`} style={lyricsTheme(colour)}>
+              <TrackList w={w} />
             </div>
           )}
         </div>

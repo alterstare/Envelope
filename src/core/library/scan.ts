@@ -23,7 +23,8 @@ export const IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.b
 // be deleted by hand; scans skip it like the 중복 작품 folder.
 export const WAV_HOLD_DIR = '_wav 삭제 대기'
 const JUNK = /^(?:thumbs\.db|\.ds_store|desktop\.ini)$|^\._/i
-const CODE = /(?<![a-z0-9])([RVB]J\d{6,8})(?!\d)/i
+// A digit may run into the code ("…セックス2RJ265846"), a letter not
+const CODE = /(?<![a-z])([RVB]J\d{6,8})(?!\d)/i
 // Same track in two groups only if their lengths agree this closely: seconds,
 // or a share of the length (voice-only versions run a few % shorter).
 const MERGE_TOLERANCE_S = 2

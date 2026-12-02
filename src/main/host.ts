@@ -311,6 +311,9 @@ function registerIpc(): void {
   })
   ipcMain.handle(IPC.nameStatus, (_e, ids: number[] | null, foldersOnly?: boolean) => core.nameStatus(ids, !!foldersOnly).done)
   ipcMain.handle(IPC.setCoverPref, (_e, ids: number[], pref: 'folder' | 'dlsite' | null) => (core.setCoverPref(ids, pref), changed()))
+  ipcMain.handle(IPC.coverChoices, (_e, id: number) => core.coverChoices(id))
+  ipcMain.handle(IPC.setCoverPick, (_e, id: number, path: string | null) => (core.setCoverPick(id, path), changed()))
+  ipcMain.handle(IPC.setTrackImage, (_e, id: number, key: string, path: string | null) => core.setTrackImage(id, key, path))
   ipcMain.handle(IPC.findScripts, (_e, id: number) => core.findScripts(id))
   ipcMain.handle(IPC.pickScript, async (_e, id: number) => {
     const r = await dlgOpen({

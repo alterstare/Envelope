@@ -2,7 +2,7 @@
 // Halftone and the tests all drive the same code.
 import { mkdirSync, promises as fsp, readFileSync } from 'fs'
 import { basename, dirname, extname, join } from 'path'
-import type { CoverItem, CoverSaveItem, Cue, DupGroup, Group, HistoryEntry, RenameItem, SePref, Settings, SubExportItem, SubLang, SetAsideItem, SubtitleText, ToolResult, WavItem, WorkDetail, WorkSummary } from '../shared/types'
+import type { CoverChoices, CoverItem, CoverSaveItem, Cue, DupGroup, Group, HistoryEntry, RenameItem, SePref, Settings, SubExportItem, SubLang, SetAsideItem, SubtitleText, ToolResult, WavItem, WorkDetail, WorkSummary } from '../shared/types'
 import * as tools from './tools'
 import type { EncodeFn, TrashFn } from './tools'
 import { encodeWavToMp3 } from './tools/wav'
@@ -402,7 +402,7 @@ export class EnvCore {
         },
         opts,
         ctx
-      )
+      ).finally(() => this.keepRecords([workId]))
     )
   }
 
@@ -428,7 +428,7 @@ export class EnvCore {
         ctx.signal,
         (d, t) => ((last = { d, t }), ctx.report(d, t, `이름 번역 · ${w.title}`)),
         (s) => ctx.report(last.d, last.t, s ? `이름 번역 · ${w.title} · 사용 한도 대기 ${s}초` : `이름 번역 · ${w.title}`)
-      )
+      ).finally(() => this.keepRecords([workId]))
     })
   }
 
@@ -464,7 +464,7 @@ export class EnvCore {
           ctx.signal,
           (d, t) => ((last = { d, t }), ctx.report(d, t, label)),
           (s) => ctx.report(last.d, last.t, s ? `${label} · 사용 한도 대기 ${s}초` : label)
-        )
+        ).finally(() => this.keepRecords(works))
       })
     }))
     // the engine refused (blocked / daily limit): the jobs still waiting
@@ -587,7 +587,7 @@ export class EnvCore {
         },
         opts,
         ctx
-      )
+      ).finally(() => this.keepRecords([workId]))
     })
   }
 
@@ -640,6 +640,21 @@ export class EnvCore {
   setCoverPref(ids: number[], pref: 'folder' | 'dlsite' | null): void {
     const put = this.db.prepare('UPDATE works SET cover_pref = ? WHERE id = ?')
     this.db.transaction(() => ids.forEach((id) => put.run(pref, id)))()
+  }
+  // 표지 (‹ › on the album cover): the work's pictures (folder cover and pictures, DLsite cover),
+  // the automatic cover and the user's pick
+  coverChoices(id: number): CoverChoices | null {
+    const w = this.db.prepare('SELECT cover_path, dl_cover, cover_pref, images_json, cover_pick FROM works WHERE id = ?').get(id) as
+      | { cover_path: string | null; dl_cover: string | null; cover_pref: string | null; images_json: string; cover_pick: string | null }
+      | undefined
+    if (!w) return null
+    return { images: library.coverCandidates(w), auto: library.autoCover(w, this.settings()), pick: library.pickedCover(w), dlsite: w.dl_cover }
+  }
+  setCoverPick(id: number, path: string | null): void {
+    this.db.prepare('UPDATE works SET cover_pick = ? WHERE id = ?').run(path, id)
+  }
+  setTrackImage(workId: number, groupKey: string, path: string | null): void {
+    library.setTrackImage(this.db, workId, groupKey, path)
   }
   groups(): Group[] {
     return library.listGroups(this.db)
@@ -713,7 +728,7 @@ export class EnvCore {
   }
   // A folder change (파일 정리 › 폴더 변경) for these works: their 원래 이름
   // 기록 is brought up to date first, and left in each work folder after
-  // (envelope-original.json, unless turned off in 설정).
+  // (envelope-original.json + .txt, unless turned off in 설정).
   private async folderChange<T>(workIds: number[], run: () => Promise<T>): Promise<T> {
     const ids = [...new Set(workIds)]
     for (const id of ids) await originals.recordWork(this.db, id).catch(() => false)
@@ -726,6 +741,12 @@ export class EnvCore {
   private async leaveRecords(ids: number[]): Promise<void> {
     if (!this.settings().originalsInFolder) return
     for (const id of ids) await originals.writeFolderRecord(this.db, id).catch(() => undefined)
+  }
+  // After 이름 번역 / 자동 · 대본 자막: the record (names, the Japanese
+  // script — a new one included) brought up to date and left in the folder.
+  private async keepRecords(ids: number[]): Promise<void> {
+    for (const id of new Set(ids)) await originals.recordWork(this.db, id).catch(() => false)
+    await this.leaveRecords([...new Set(ids)])
   }
 
   runCoverSave(items: CoverSaveItem[]): { id: number; done: Promise<ToolResult> } {

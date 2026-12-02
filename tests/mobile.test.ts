@@ -94,4 +94,40 @@ describe('모바일 공유', () => {
     expect(g2.subOffset).toBe(0.3)
     expect(w.bookmarks.map((b) => b.name)).toEqual(['폰'])
   })
+
+  it('shares the chosen cover both ways', async () => {
+    const root = tempDir()
+    tree(root, { 'RJ07654321 w/01.mp3': mp3(1), 'RJ07654321 w/cover.jpg': Buffer.from('x'), 'RJ07654321 w/b.jpg': Buffer.from('y') })
+    const core = new EnvCore(':memory:')
+    core.saveSettings({ libraryDirs: [root], mobileShare: true })
+    await core.runScan().done
+    const id = core.works()[0].id
+    const c = core.coverChoices(id)!
+    expect(c.images.length).toBe(2)
+    const other = c.images.find((p) => p !== c.auto)!
+    core.setCoverPick(id, other)
+    expect(core.works()[0].cover).toBe(other)
+    expect(core.mobileDraft(root).works[0].coverPick).toBe(relOf(root, other))
+    // the phone: back to automatic, then a picture by its rel
+    const send = async (cover: string | null, at: number): Promise<void> => {
+      const file: MobileEditFile = { format: EDITS_FORMAT, version: 1, device: 'phone', createdAt: at, basedOn: 0, edits: [{ op: 'work', at, work: 'RJ07654321 w', set: { cover } }] }
+      mkdirSync(join(root, PACK_EDITS), { recursive: true })
+      writeFileSync(join(root, PACK_EDITS, `phone-${at}.json`), JSON.stringify(file))
+      await core.applyMobileEdits(root)
+    }
+    await send(null, Date.now())
+    expect(core.works()[0].cover).toBe(c.auto)
+    await send(relOf(root, other), Date.now() + 1)
+    expect(core.coverChoices(id)!.pick).toBe(other)
+    // a track's picture (지금 재생 ‹ ›): kept, in the pack, and from the phone
+    const key = core.work(id)!.groups[0].key
+    core.setTrackImage(id, key, other)
+    expect(core.work(id)!.groups[0].image).toBe(other)
+    expect(core.mobileDraft(root).works[0].trackImages).toEqual({ [key]: relOf(root, other) })
+    const at = Date.now() + 2
+    const file: MobileEditFile = { format: EDITS_FORMAT, version: 1, device: 'phone', createdAt: at, basedOn: 0, edits: [{ op: 'image', at, work: 'RJ07654321 w', groupKey: key, image: relOf(root, c.auto!) }] }
+    writeFileSync(join(root, PACK_EDITS, `phone-${at}.json`), JSON.stringify(file))
+    await core.applyMobileEdits(root)
+    expect(core.work(id)!.groups[0].image).toBe(c.auto)
+  })
 })
