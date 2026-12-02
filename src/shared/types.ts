@@ -8,6 +8,11 @@ export type SubMode = 'both' | 'original' | 'translation' | 'off'
 
 export interface Settings {
   libraryDirs: string[] // 라이브러리 폴더
+  // 즐겨찾기 폴더 (Halftone's): with favoriteMoveToFolder a heart moves the work
+  // folder in here and unhearting moves it back (works.home_path). Scanned
+  // like a library folder; a work newly found in it gets the heart.
+  favoritesDir: string | null
+  favoriteMoveToFolder: boolean
   sePref: SePref // default version to play (per work it can be changed)
   formatPref: FormatPref
   seekStep: number // seconds for ±

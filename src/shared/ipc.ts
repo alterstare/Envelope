@@ -12,6 +12,7 @@ export const IPC = {
   pickFolder: 'env:dialog:pickFolder',
   addLibraryDir: 'env:library:addDir',
   removeLibraryDir: 'env:library:removeDir',
+  setFavoritesDir: 'env:library:favoritesDir',
   libraryDirWorks: 'env:library:dirWorks',
   scan: 'env:library:scan',
   clearThumbs: 'env:library:clearThumbs',
@@ -161,6 +162,7 @@ export interface Api {
   // library
   addLibraryDir: (path: string) => Promise<JobSummary> // adds, then scans
   removeLibraryDir: (path: string) => Promise<JobSummary>
+  setFavoritesDir: (path: string | null) => Promise<JobSummary> // sets (null = none), then scans
   libraryDirWorks: (path: string) => Promise<number> // works removing the folder drops
   scan: (quick?: boolean) => Promise<JobSummary> // quick = 빠른 스캔 (only works whose files changed)
   clearThumbnails: () => Promise<JobSummary> // 썸네일 다시 만들기: drop the cache; remade when shown
@@ -174,7 +176,8 @@ export interface Api {
   renameBookmark: (id: number, name: string) => Promise<void>
   deleteBookmark: (id: number) => Promise<void>
   // 즐겨찾기 · 별점 · 그룹
-  setFavorite: (ids: number[], on: boolean) => Promise<void>
+  // moved = works whose folder went into / out of the 즐겨찾기 폴더; failed = folders that couldn't move
+  setFavorite: (ids: number[], on: boolean) => Promise<{ moved: number[]; failed: number }>
   setRank: (ids: number[], rank: number) => Promise<void>
   countPlay: (id: number) => Promise<number> // 감상 횟수 +1 → the new count
   groups: () => Promise<Group[]>

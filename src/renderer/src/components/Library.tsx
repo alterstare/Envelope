@@ -404,7 +404,11 @@ export default function Library(): JSX.Element {
     void loadWorks()
   }, [loadWorks, settings?.libSort, settings?.libDir, settings?.formatPref, settings?.sePref])
 
-  const roots = useMemo(() => settings?.libraryDirs ?? [], [settings?.libraryDirs])
+  // 폴더 분류: the library folders and the 즐겨찾기 폴더 (also when it is inside one)
+  const roots = useMemo(
+    () => (settings ? [...settings.libraryDirs, ...(settings.favoritesDir && !settings.libraryDirs.includes(settings.favoritesDir) ? [settings.favoritesDir] : [])] : []),
+    [settings?.libraryDirs, settings?.favoritesDir] // eslint-disable-line react-hooks/exhaustive-deps
+  )
   const folderCounts = useMemo(() => {
     const n: Record<string, number> = {}
     for (const w of works) {

@@ -31,6 +31,7 @@ export function createApi(ipcRenderer: IpcRenderer): Api {
     cancelAllJobs: () => invoke(IPC.cancelAllJobs),
     pickFolder: () => invoke(IPC.pickFolder),
     addLibraryDir: (p) => invoke(IPC.addLibraryDir, p),
+    setFavoritesDir: (p) => invoke(IPC.setFavoritesDir, p),
     removeLibraryDir: (p) => invoke(IPC.removeLibraryDir, p),
     libraryDirWorks: (p) => invoke(IPC.libraryDirWorks, p),
     scan: (quick) => invoke(IPC.scan, !!quick),

@@ -214,6 +214,11 @@ export const MIGRATIONS: string[] = [
   // when the track plays
   `
   ALTER TABLE track_prefs ADD COLUMN image TEXT;
+  `,
+  // v19: 즐겨찾기 폴더 — where a work's folder was before a heart moved it into
+  // the favorites folder (unhearting moves it back; NULL = not moved)
+  `
+  ALTER TABLE works ADD COLUMN home_path TEXT;
   `
 ]
 

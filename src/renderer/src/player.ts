@@ -365,3 +365,15 @@ if ('mediaSession' in navigator) {
   ms.setActionHandler('seekforward', (d) => skip(d.seekOffset ?? step()))
   ms.setActionHandler('seekto', (d) => d.seekTime !== undefined && seek(d.seekTime))
 }
+
+// 즐겨찾기: the heart at once. With a 즐겨찾기 폴더 the folder moves too (main
+// then reloads the list); the work playing goes on from its new place.
+export async function setFavorite(ids: number[], on: boolean): Promise<void> {
+  ids.forEach((id) => st().patchWork(id, { favorite: on }))
+  const r = await window.api.setFavorite(ids, on)
+  if (r.failed) st().showToast({ ok: false, message: `작품 폴더 ${r.failed}개를 옮기지 못했습니다 (사용 중이거나 없는 폴더). 즐겨찾기는 바뀌었습니다.` })
+  const now = st().now
+  if (!now || !r.moved.includes(now.work.id)) return
+  const w = await window.api.work(now.work.id)
+  if (w) await play(w, now.groupKey, { at: st().time, autoplay: st().playing })
+}

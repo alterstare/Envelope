@@ -32,6 +32,8 @@ import { findScripts, previewScript, scriptFromFile, scriptSubWork } from './scr
 import { scriptContentLang } from './script/read'
 import type { NameStatus, ScriptPreview, ScriptSource, ScriptSubOptions, WorkContent } from '../shared/types'
 import { existsSync } from 'fs'
+import { isInside } from './media'
+import { libraryRoots } from '../shared/roots'
 import * as originals from './originals'
 import * as dupes from './dupes'
 import * as mobile from './mobile'
@@ -177,7 +179,7 @@ export class EnvCore {
   // Library folders shared with Envelope 모바일 (setting on, folder there).
   mobileRoots(): string[] {
     const s = this.settings()
-    return s.mobileShare ? s.libraryDirs.filter((d) => existsSync(d)) : []
+    return s.mobileShare ? libraryRoots(s).filter((d) => existsSync(d)) : []
   }
   mobileDraft(root: string): mobile.DraftPack {
     return mobile.draftPack(this.db, this.settings(), root)
@@ -191,7 +193,12 @@ export class EnvCore {
   // The phone's changes in a library folder → applied (count of changes).
   async applyMobileEdits(root: string): Promise<number> {
     const files = await mobile.pendingEdits(root)
-    return files.length ? mobile.applyEdits(this.db, root, files) : 0
+    if (!files.length) return 0
+    // a heart from the phone moves the folder too (즐겨찾기 폴더)
+    const hearts: [number, boolean][] = []
+    const n = await mobile.applyEdits(this.db, root, files, (id, on) => hearts.push([id, on]))
+    for (const [id, on] of hearts) await this.favoriteFolders([id], on)
+    return n
   }
 
   saveSettings(patch: Partial<Settings>): Settings {
@@ -220,7 +227,8 @@ export class EnvCore {
     return this.queue.add(
       quick ? '빠른 스캔' : '라이브러리 스캔',
       async (ctx) => {
-        const roots = this.settings().libraryDirs
+        const s = this.settings()
+        const roots = libraryRoots(s)
         const found = new Set<string>()
         const failed: string[] = []
         const all: { root: string; dir: string }[] = []
@@ -228,7 +236,15 @@ export class EnvCore {
         // keep its works instead of dropping them all with their history.
         const offline = roots.filter((r) => !existsSync(r))
         for (const w of library.workPathsUnder(this.db, offline)) found.add(w)
-        for (const root of roots) if (!offline.includes(root)) for (const dir of await findWorks(root)) all.push({ root, dir })
+        // A 즐겨찾기 폴더 inside a library folder is read on its own — its works
+        // are the folders in it, not the folder itself — and they belong to
+        // that library folder (one pack for the phone).
+        const inner = s.favoritesDir && !roots.includes(s.favoritesDir) ? s.favoritesDir : null
+        for (const root of roots) {
+          if (offline.includes(root)) continue
+          for (const dir of await findWorks(root)) if (!inner || !(isInside(dir, inner) || isInside(inner, dir))) all.push({ root, dir })
+          if (inner && isInside(inner, root) && existsSync(inner)) for (const dir of await findWorks(inner)) all.push({ root, dir })
+        }
         for (let i = 0; i < all.length; i++) {
           if (ctx.signal.aborted) throw new Error('cancelled')
           const { root, dir } = all[i]
@@ -244,7 +260,10 @@ export class EnvCore {
             const scanned = await scanWork(dir, library.knownProbes(this.db, dir))
             // a folder of single-file works → one work per code in the file names
             for (const w of splitByTrackCode(scanned) ?? [scanned]) {
+              const known = this.db.prepare('SELECT 1 FROM works WHERE path = ?').get(w.path)
               const id = library.saveWork(this.db, root, w)
+              // a work newly found in the 즐겨찾기 폴더 gets the heart (Halftone's rule)
+              if (!known && s.favoritesDir && isInside(w.path, s.favoritesDir)) library.setFavorite(this.db, [id], true)
               found.add(w.path)
               // 원래 이름 기록: names / Japanese subtitles not seen before
               await originals.recordWork(this.db, id).catch(() => false)
@@ -627,8 +646,46 @@ export class EnvCore {
 
   // ---- 즐겨찾기 · 별점 · 그룹 ----
 
-  setFavorite(ids: number[], on: boolean): void {
+  async setFavorite(ids: number[], on: boolean): Promise<{ moved: number[]; failed: number }> {
     library.setFavorite(this.db, ids, on)
+    return this.favoriteFolders(ids, on)
+  }
+
+  // 즐겨찾기 폴더 (Halftone's): with the folder set and 즐겨찾기하면 폴더로 이동
+  // on, a heart moves the work folder into it (" (2)" when the name is taken)
+  // and unhearting moves it back where it was (works.home_path). The works
+  // follow their new paths like a rename (relocate). A work split out of a
+  // shared folder has no folder of its own and stays; a folder that can't be
+  // moved (in use, gone) stays too — the heart changes anyway.
+  private async favoriteFolders(ids: number[], on: boolean): Promise<{ moved: number[]; failed: number }> {
+    const s = this.settings()
+    const fav = s.favoritesDir
+    const out = { moved: [] as number[], failed: 0 }
+    if (!fav || s.favoriteMoveToFolder === false) return out
+    const roots = libraryRoots(s)
+    for (const id of ids) {
+      const w = this.db.prepare('SELECT path, home_path AS home FROM works WHERE id = ?').get(id) as { path: string; home: string | null } | undefined
+      if (!w || splitCode(w.path)) continue
+      let to: string
+      if (on) {
+        if (isInside(w.path, fav)) continue
+        to = await freePath(fav, basename(w.path))
+      } else {
+        if (!w.home) continue
+        to = existsSync(w.home) ? await freePath(dirname(w.home), basename(w.home)) : w.home
+      }
+      try {
+        await moveDir(w.path, to)
+      } catch {
+        out.failed++
+        continue
+      }
+      await this.relocate([{ from: w.path, to }], undefined, false)
+      const root = roots.filter((r) => isInside(to, r)).sort((a, b) => b.length - a.length)[0] ?? dirname(to)
+      this.db.prepare('UPDATE works SET home_path = ?, root = ? WHERE id = ?').run(on ? (w.home ?? w.path) : null, root, id)
+      out.moved.push(id)
+    }
+    return out
   }
   setRank(ids: number[], rank: number): void {
     library.setRank(this.db, ids, rank)
@@ -947,7 +1004,7 @@ export class EnvCore {
   // tracks follow their new paths, so listening progress, bookmarks, sync
   // offsets and name translations stay with them (a renamed track gets a new
   // group key — those rows move to it).
-  private async relocate(pairs: { from: string; to: string }[], items?: RenameItem[]): Promise<void> {
+  private async relocate(pairs: { from: string; to: string }[], items?: RenameItem[], records = true): Promise<void> {
     const under = (p: string, dir: string): boolean => p === dir || p.startsWith(dir + '\\') || p.startsWith(dir + '/')
     const map = (p: string): string => {
       let q = p
@@ -1016,7 +1073,7 @@ export class EnvCore {
       }
     })()
     // a rename (or its undo) is a folder change: the record goes with it
-    await this.leaveRecords(touched)
+    if (records) await this.leaveRecords(touched)
   }
 
   // ---- 중복 작품 ----
@@ -1141,3 +1198,22 @@ export { DEFAULT_SETTINGS } from './settings'
 export { JobQueue, CancelledError } from './queue'
 export { ActionLog } from './actionLog'
 export type { ProgressUpdate } from './library'
+
+// <dir>/<name>, or "<name> (2)" … when that is taken
+async function freePath(dir: string, name: string): Promise<string> {
+  let p = join(dir, name)
+  for (let i = 2; existsSync(p); i++) p = join(dir, `${name} (${i})`)
+  return p
+}
+
+// A folder to a new place; across drives (EXDEV) copied, then the old one removed.
+async function moveDir(from: string, to: string): Promise<void> {
+  await fsp.mkdir(dirname(to), { recursive: true })
+  try {
+    await fsp.rename(from, to)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'EXDEV') throw e
+    await fsp.cp(from, to, { recursive: true, errorOnExist: true })
+    await fsp.rm(from, { recursive: true, force: true })
+  }
+}

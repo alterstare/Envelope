@@ -200,7 +200,7 @@ function groupId(db: Db, name: string): number {
 
 // Apply the phone's files (oldest edits first) and delete them. Returns how
 // many edits changed something here.
-export async function applyEdits(db: Db, root: string, files: string[]): Promise<number> {
+export async function applyEdits(db: Db, root: string, files: string[], onFavorite?: (id: number, on: boolean) => void): Promise<number> {
   const batches: MobileEditFile[] = []
   for (const f of files) {
     try {
@@ -232,7 +232,10 @@ export async function applyEdits(db: Db, root: string, files: string[]): Promise
       if (id === undefined) continue // not in this PC's library (any more)
       if (e.op === 'work') {
         const st = e.set
-        if (st.favorite !== undefined) library.setFavorite(db, [id], st.favorite)
+        if (st.favorite !== undefined) {
+          library.setFavorite(db, [id], st.favorite)
+          onFavorite?.(id, st.favorite)
+        }
         if (st.rank !== undefined) library.setRank(db, [id], st.rank)
         if (st.sePref !== undefined) db.prepare('UPDATE works SET se_pref = ? WHERE id = ?').run(st.sePref as SePref | null, id)
         if (st.edition !== undefined) db.prepare('UPDATE works SET edition = ? WHERE id = ?').run(st.edition, id)

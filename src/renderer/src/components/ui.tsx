@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { JSX, ReactNode } from 'react'
 import { useStore } from '../store'
+import { setFavorite } from '../player'
 import {
   AddIcon,
   FavoriteIcon,
@@ -122,8 +123,7 @@ export function FavButton({ id, on }: { id: number; on: boolean }): JSX.Element 
       title={on ? '즐겨찾기 해제' : '즐겨찾기'}
       onClick={(e) => {
         e.stopPropagation()
-        void window.api.setFavorite([id], !on)
-        useStore.getState().patchWork(id, { favorite: !on })
+        void setFavorite([id], !on)
       }}
     >
       {on ? <FavoriteIcon /> : <FavoriteOutlineIcon />}

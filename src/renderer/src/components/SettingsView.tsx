@@ -9,6 +9,7 @@ import { embedded, hosted } from '../embed'
 import type { AppInfo, Settings, SubMode } from '../../../shared/types'
 import { DraftContext, changed } from './settingsDraft'
 import { addLibraryFolder } from './Library'
+import { under } from '../../../shared/roots'
 import { AddIcon, BoltIcon, CheckIcon, CloseIcon, CloudDownloadIcon, DeleteIcon, EditIcon, FolderOpenIcon, ImageIcon, RefreshIcon } from './icons'
 import { Confirm, Stepper } from './ui'
 import ShortcutSettings from './ShortcutSettings'
@@ -173,6 +174,23 @@ export default function SettingsView(): JSX.Element | null {
 
   // A folder with works asks first: its works leave with their history.
   const [removing, setRemoving] = useState<{ dir: string; works: number } | null>(null)
+  // 즐겨찾기 폴더: set / changed / taken off = an action (saved and scanned at once)
+  const setFavDir = async (dir: string | null): Promise<void> => {
+    setFavOff(null)
+    const r = await window.api.setFavoritesDir(dir)
+    await st().loadSettings()
+    await st().loadWorks()
+    st().showToast(r)
+  }
+  const [favOff, setFavOff] = useState<{ dir: string | null; works: number } | null>(null)
+  // a favorites folder outside the library folders is read as one of them:
+  // changing it drops its works (with their history) like removing a folder
+  const askFavDir = async (dir: string | null): Promise<void> => {
+    const cur = saved.favoritesDir
+    const own = cur && !saved.libraryDirs.some((d) => under(cur, d)) ? await window.api.libraryDirWorks(cur) : 0
+    if (own) setFavOff({ dir, works: own })
+    else void setFavDir(dir)
+  }
   const askRemove = async (d: string): Promise<void> => {
     const works = await window.api.libraryDirWorks(d)
     if (works) setRemoving({ dir: d, works })
@@ -242,6 +260,40 @@ export default function SettingsView(): JSX.Element | null {
               </button>
             </div>
           </div>
+          <Row
+            label="즐겨찾기 폴더"
+            hint={
+              s.favoritesDir ??
+              '즐겨찾기한 작품을 모아 둘 폴더입니다. 라이브러리 폴더처럼 읽고, 이 폴더에 직접 넣은 작품은 다음 스캔 때 즐겨찾기에 추가됩니다. Envelope 모바일에서도 보려면 라이브러리 폴더 안의 폴더를 고르세요.'
+            }
+          >
+            <div className="flat-group">
+              <button
+                className="mini"
+                onClick={async () => {
+                  const d = await window.api.pickFolder()
+                  if (d && d !== saved.favoritesDir) void askFavDir(d)
+                }}
+              >
+                <FolderOpenIcon /> {s.favoritesDir ? '바꾸기' : '폴더 고르기'}
+              </button>
+              {s.favoritesDir && (
+                <button className="mini icon" title="즐겨찾기 폴더 빼기 (파일은 그대로)" onClick={() => void askFavDir(null)}>
+                  <DeleteIcon />
+                </button>
+              )}
+            </div>
+          </Row>
+          <Row
+            label="즐겨찾기하면 폴더로 이동"
+            hint="하트를 누르면 작품 폴더를 즐겨찾기 폴더로 옮기고, 해제하면 원래 위치로 되돌립니다. 끄면 폴더는 그대로 두고 하트만 바뀝니다. Envelope 모바일에서 누른 하트도 같습니다."
+          >
+            <Seg
+              value={s.favoriteMoveToFolder ? 'on' : 'off'}
+              options={[['on', '켜기'], ['off', '끄기']]}
+              onChange={(v) => void save({ favoriteMoveToFolder: v === 'on' })}
+            />
+          </Row>
         </section>
         <section>
           <h3>모바일 공유</h3>
@@ -380,6 +432,21 @@ export default function SettingsView(): JSX.Element | null {
           <p className="hint selectable about">
             Env/ {info.version} · 데이터 구조 {info.schemaVersion} · {info.dataDir}
           </p>
+        )}
+        {favOff && (
+          <Confirm
+            title={favOff.dir ? '즐겨찾기 폴더를 바꿀까요?' : '즐겨찾기 폴더를 뺄까요?'}
+            body={
+              <>
+                <span className="selectable">{saved.favoritesDir}</span>
+                <br />이 폴더의 작품 {favOff.works}개도 목록에서 빠지고, 즐겨찾기 · 평점 · 이어 듣기 · 북마크 같은 기록도 함께 지워집니다. 파일은 그대로 둡니다.
+              </>
+            }
+            ok={favOff.dir ? '바꾸기' : '빼기'}
+            danger
+            onOk={() => void setFavDir(favOff.dir)}
+            onCancel={() => setFavOff(null)}
+          />
         )}
         {removing && (
           <Confirm

@@ -5,7 +5,7 @@
 import { useCallback, useState } from 'react'
 import type { JSX, MouseEvent } from 'react'
 import { useStore } from '../store'
-import { play, playWork } from '../player'
+import { play, playWork, setFavorite } from '../player'
 import type { TrackGroup, WorkDetail, WorkSummary } from '../../../shared/types'
 import { workDir } from '../../../shared/split'
 import ContextMenu from './ContextMenu'
@@ -61,8 +61,7 @@ function workItems(w: WorkSummary): MenuItem[] {
       icon: w.favorite ? <FavoriteIcon /> : <FavoriteOutlineIcon />,
       separator: true,
       onClick: () => {
-        void window.api.setFavorite([w.id], !w.favorite)
-        patch(w.id, { favorite: !w.favorite })
+        void setFavorite([w.id], !w.favorite)
       }
     },
     {

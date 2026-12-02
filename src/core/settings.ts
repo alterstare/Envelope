@@ -5,6 +5,8 @@ import type { Db } from './db'
 
 export const DEFAULT_SETTINGS: Settings = {
   libraryDirs: [],
+  favoritesDir: null,
+  favoriteMoveToFolder: true,
   sePref: 'on',
   formatPref: 'lossless',
   seekStep: 5,

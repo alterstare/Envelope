@@ -13,6 +13,7 @@ import { CancelledError, EnvCore } from '../core'
 import type { ProgressUpdate } from '../core'
 import { NewerDataError } from '../core/db'
 import { isInside, mimeOf, parseRange } from '../core/media'
+import { libraryRoots } from '../shared/roots'
 import { thumbnail, dominantColour } from '../core/thumbs'
 import { IPC, MEDIA_SCHEME } from '../shared/ipc'
 import type { EnvStatus, HostRequest, JobSummary, RemoteCommand } from '../shared/ipc'
@@ -68,7 +69,7 @@ function handleMedia(): void {
     } catch {
       return new Response('bad request', { status: 400 })
     }
-    const allowed = [...core.settings().libraryDirs, core.paths.coversDir].filter(Boolean)
+    const allowed = [...libraryRoots(core.settings()), core.paths.coversDir].filter(Boolean)
     if (!allowed.some((r) => isInside(path, r))) return new Response('forbidden', { status: 403 })
     if (thumb) {
       try {
@@ -146,6 +147,10 @@ function registerIpc(): void {
     core.saveSettings({ libraryDirs: core.settings().libraryDirs.filter((d) => d !== dir) })
     return scanJob()
   })
+  ipcMain.handle(IPC.setFavoritesDir, (_e, dir: string | null) => {
+    core.saveSettings({ favoritesDir: dir })
+    return scanJob()
+  })
   ipcMain.handle(IPC.libraryDirWorks, (_e, dir: string) => core.libraryDirWorks(dir))
   ipcMain.handle(IPC.scan, (_e, quick?: boolean) => scanJob(false, !!quick))
   ipcMain.handle(IPC.clearThumbs, async () => {
@@ -160,7 +165,11 @@ function registerIpc(): void {
   ipcMain.handle(IPC.addBookmark, (_e, w: number, k: string, p: number, n: string) => core.addBookmark(w, k, p, n))
   ipcMain.handle(IPC.renameBookmark, (_e, id: number, n: string) => core.renameBookmark(id, n))
   ipcMain.handle(IPC.deleteBookmark, (_e, id: number) => core.deleteBookmark(id))
-  ipcMain.handle(IPC.setFavorite, (_e, ids: number[], on: boolean) => core.setFavorite(ids, on))
+  ipcMain.handle(IPC.setFavorite, async (_e, ids: number[], on: boolean) => {
+    const r = await core.setFavorite(ids, on)
+    if (r.moved.length) changed()
+    return r
+  })
   ipcMain.handle(IPC.setRank, (_e, ids: number[], r: number) => core.setRank(ids, r))
   ipcMain.handle(IPC.countPlay, (_e, id: number) => core.countPlay(id))
   ipcMain.handle(IPC.groups, () => core.groups())
@@ -168,7 +177,7 @@ function registerIpc(): void {
   ipcMain.handle(IPC.renameGroup, (_e, id: number, n: string) => core.renameGroup(id, n))
   ipcMain.handle(IPC.deleteGroup, (_e, id: number) => core.deleteGroup(id))
   ipcMain.handle(IPC.setGroupMembership, (_e, ids: number[], g: number, on: boolean) => core.setGroupMembership(ids, g, on))
-  const inLibrary = (p: string): boolean => core.settings().libraryDirs.some((r) => isInside(p, r))
+  const inLibrary = (p: string): boolean => libraryRoots(core.settings()).some((r) => isInside(p, r))
   ipcMain.handle(IPC.readSubtitle, (_e, p: string) => {
     const app = p.startsWith('envsub:') ? p.slice(p.indexOf(':', 7) + 1) : null
     if (!inLibrary(app ?? p)) throw new Error('라이브러리 밖의 파일입니다')
@@ -215,10 +224,10 @@ function registerIpc(): void {
   ipcMain.handle(IPC.history, () => core.history())
   ipcMain.handle(IPC.fetchDlsite, (_e, ids: number[] | null) => dlsiteJob(ids))
   ipcMain.handle(IPC.showInFolder, (_e, p: string) => {
-    if (core.settings().libraryDirs.some((r) => isInside(p, r))) shell.showItemInFolder(p)
+    if (libraryRoots(core.settings()).some((r) => isInside(p, r))) shell.showItemInFolder(p)
   })
   ipcMain.handle(IPC.openFolder, async (_e, p: string) => {
-    if (core.settings().libraryDirs.some((r) => isInside(p, r))) await shell.openPath(p)
+    if (libraryRoots(core.settings()).some((r) => isInside(p, r))) await shell.openPath(p)
   })
   ipcMain.handle(IPC.appInfo, () => ({
     version: opts.appVersion,
