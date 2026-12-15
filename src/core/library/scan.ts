@@ -4,7 +4,7 @@
 // samples and images. Names are repaired (뷁어) before anything reads them;
 // files are never touched.
 import { promises as fs } from 'fs'
-import type { Dirent } from 'fs'
+import type { Dirent, Stats } from 'fs'
 import { basename, extname, join } from 'path'
 import { fillName, repairSiblings } from '../names/mojibake'
 import { naturalCompare, nfkc, stem, trackKey, trackNumber } from '../names/normalize'
@@ -67,6 +67,23 @@ export interface ScannedWork {
 
 // Earlier probe results, reused while size and mtime are unchanged.
 export type KnownProbes = Map<string, { size: number; mtime: number; duration: number | null; bitrate: number | null }>
+
+// Size / dates of a file. Some NAS shares (ASUSTOR) give a file the same
+// SMB file id as its folder; Windows then answers a stat by path, right after
+// a folder listing, with the folder's (size 0, folder date). Opening the file
+// asks the NAS itself, so whatever doesn't look like a file is asked again
+// that way.
+export async function fileStat(path: string): Promise<Stats> {
+  const st = await fs.stat(path)
+  if (st.isFile() && st.size > 0) return st
+  const fh = await fs.open(path, 'r').catch(() => null)
+  if (!fh) return st
+  try {
+    return await fh.stat()
+  } finally {
+    await fh.close()
+  }
+}
 
 export async function readDir(dir: string): Promise<Dirent[]> {
   try {
@@ -145,7 +162,7 @@ async function walk(dir: string, segs: string[], parentMoji: boolean, anyMoji: b
       await walk(p, [...segs, fixed[i].text], fixed[i].mojibake, moji, out, dirs)
     } else if (e.isFile() && extname(e.name)) {
       try {
-        const st = await fs.stat(p)
+        const st = await fileStat(p)
         out.push({ path: p, segs, name: fixed[i].text, mojibake: moji, size: st.size, mtime: Math.floor(st.mtimeMs) })
       } catch {
         // vanished while scanning

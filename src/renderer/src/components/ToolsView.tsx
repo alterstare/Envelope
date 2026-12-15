@@ -210,7 +210,6 @@ function History({ list, reload }: { list: HistoryEntry[]; reload: () => void })
                 onClick={async () => {
                   const r = await window.api.undo()
                   useStore.getState().showToast({ ok: true, message: r.label ? `되돌렸습니다: ${r.label}` : '되돌릴 작업이 없습니다.' })
-                  await window.api.scan()
                   reload()
                 }}
               >
@@ -384,26 +383,35 @@ function WorkLine({
   )
 }
 
-// A titled block of works; `all` puts a 전체 선택 tick on its head.
+// A titled block of works; `all` puts a 전체 선택 tick on its head, `folder`
+// an open-folder button.
 function WorkBlock({
   title,
   count,
   all,
+  folder,
   children
 }: {
   title: string
   count: number
   all?: { checked: boolean; disabled?: boolean; onChange: (v: boolean) => void }
+  folder?: string
   children: ReactNode
 }): JSX.Element | null {
   if (!count) return null
   return (
     <section className="tgroup">
       {all ? (
-        <label className="tgroup-head check">
+        <label className="tgroup-head check" title={folder}>
           <input type="checkbox" checked={all.checked} disabled={all.disabled} onChange={(e) => all.onChange(e.target.checked)} />
           <span className="tgroup-title">{title}</span>
           <span className="hint">{total(count)}</span>
+          {/* opening the folder doesn't tick the block */}
+          {folder && (
+            <span onClick={(e) => e.preventDefault()}>
+              <FolderButton path={folder} />
+            </span>
+          )}
         </label>
       ) : (
         <div className="tgroup-head check">
@@ -523,6 +531,12 @@ function NamesApp({
   const other = inScope.filter((w) => !target.includes(w) && !done.includes(w))
   const ids = target.map((w) => w.id)
   const count = ids.filter((id) => picked.has(id)).length
+  // the works by the folder they are in: a block (and a job) each
+  const folders = new Map<string, typeof target>()
+  for (const w of target) {
+    const f = workDir(w.path).replace(/[\\/][^\\/]*$/, '')
+    folders.set(f, [...(folders.get(f) ?? []), w])
+  }
   const run = async (): Promise<void> => {
     setBusy(true)
     try {
@@ -546,6 +560,12 @@ function NamesApp({
         </div>
       </div>
       <div className="tools-summary">
+        {target.length > 0 && (
+          <label className="tools-all" title="전체 선택">
+            <input type="checkbox" checked={count === ids.length} onChange={(e) => toggle(ids, e.target.checked)} />
+            전체
+          </label>
+        )}
         <span>{target.length ? `작품 ${count}개 선택 · ${total(target.filter((w) => picked.has(w.id)).reduce((s, w) => s + n(byId.get(w.id)!), 0), '번역')}` : '번역할 일본어 이름이 없습니다.'}</span>
         <span className="grow" />
         {target.length > 0 && (
@@ -554,11 +574,22 @@ function NamesApp({
           </button>
         )}
       </div>
-      <WorkBlock title="번역할 이름이 있는 작품" count={target.length} all={{ checked: count === ids.length, onChange: (v) => toggle(ids, v) }}>
-        {target.map((w) => (
-          <WorkLine key={w.id} w={w} checked={picked.has(w.id)} onCheck={(v) => toggle([w.id], v)} side={<Tag kind="warn">{total(n(byId.get(w.id)!), '번역')}</Tag>} />
-        ))}
-      </WorkBlock>
+      {[...folders].sort(([a], [b]) => a.localeCompare(b)).map(([f, list]) => {
+        const fids = list.map((w) => w.id)
+        return (
+          <WorkBlock
+            key={f}
+            title={name(f)}
+            folder={f}
+            count={list.length}
+            all={{ checked: fids.every((id) => picked.has(id)), onChange: (v) => toggle(fids, v) }}
+          >
+            {list.map((w) => (
+              <WorkLine key={w.id} w={w} checked={picked.has(w.id)} onCheck={(v) => toggle([w.id], v)} side={<Tag kind="warn">{total(n(byId.get(w.id)!), '번역')}</Tag>} />
+            ))}
+          </WorkBlock>
+        )
+      })}
       <OtherWorks title="번역을 마친 작품" list={done} why={() => '번역 완료'} />
       <OtherWorks list={other} why={() => '일본어 이름 없음'} />
       {busy && <p className="hint">진행 상황은 작업 탭에서 작품별로 볼 수 있습니다.</p>}
@@ -1122,6 +1153,24 @@ const NOTHING: Record<ToolTab, string> = {
   jobs: ''
 }
 
+// A list after a run: the works checked again take their old place (works
+// new to the list go at the end), the rest stay as they were.
+function mergeWorks<T extends { workId: number }>(old: T[], got: T[], ids: number[]): T[] {
+  const fresh = new Map<number, T[]>()
+  for (const x of got) fresh.set(x.workId, [...(fresh.get(x.workId) ?? []), x])
+  const out: T[] = []
+  const placed = new Set<number>()
+  for (const x of old) {
+    if (!ids.includes(x.workId)) out.push(x)
+    else if (!placed.has(x.workId)) {
+      placed.add(x.workId)
+      out.push(...(fresh.get(x.workId) ?? []))
+    }
+  }
+  for (const [id, list] of fresh) if (!placed.has(id)) out.push(...list)
+  return out
+}
+
 export default function ToolsView(): JSX.Element {
   const tab = useStore((s) => s.toolsTab)
   const mode = useStore((s) => s.toolsMode)
@@ -1130,14 +1179,17 @@ export default function ToolsView(): JSX.Element {
   const job = useStore((s) => s.job)
   const settings = useStore((s) => s.settings)
   const save = useStore((s) => s.saveSettings)
-  // results belong to the tab that made them: right after switching tabs the
-  // old ones must not be drawn with the new tab's rows
-  const [planned, setPlanned] = useState<{ tab: typeof tab; items: Item[] } | null>(null)
-  const items = planned && planned.tab === tab ? planned.items : null
   // 이름: 깨진 이름 복구 / 일본어 이름 번역 (/ 기록한 원래 이름, 폴더 변경), and how far
   const [nameKind, setNameKind] = useState<'repair' | 'translate' | 'original'>('repair')
+  // results (and their ticks) belong to the tab — and 이름 kind — that made
+  // them, and stay while other tabs are looked at: coming back needs no new
+  // scan. Another scope / mode, or a run, starts over.
+  const planKey = tab === 'rename' ? `rename:${nameKind}` : tab
+  const [plans, setPlans] = useState<Record<string, { items: Item[]; on: Set<string> }>>({})
+  const items = plans[planKey]?.items ?? null
+  const on = useMemo(() => plans[planKey]?.on ?? new Set<string>(), [plans, planKey])
+  const setOn = (next: Set<string>): void => setPlans((ps) => (ps[planKey] ? { ...ps, [planKey]: { ...ps[planKey], on: next } } : ps))
   const [foldersOnly, setFoldersOnly] = useState(false)
-  const [on, setOn] = useState<Set<string>>(new Set())
   const [busy, setBusy] = useState<'scan' | 'plan' | 'run' | null>(null)
   const [ask, setAsk] = useState(false)
   const [history, setHistory] = useState<HistoryEntry[]>([])
@@ -1146,36 +1198,44 @@ export default function ToolsView(): JSX.Element {
   const reloadHistory = (): void => void window.api.history().then(setHistory)
   const appNameKind = nameKind === 'original' ? 'repair' : nameKind
 
-  useEffect(() => {
-    setPlanned(null)
-    reloadHistory()
-  }, [tab, scope, mode])
+  useEffect(() => reloadHistory(), [tab, scope, mode])
+  useEffect(() => setPlans({}), [scope, mode])
 
-  const plan = async (): Promise<void> => {
+  // this tab's check: the whole scope, or (after a run) only the works it
+  // touched, put back in their place in the list
+  const plan = async (ids?: number[]): Promise<void> => {
     if (tab === 'jobs' || tab === 'dups' || mode !== 'folder') return
+    const key = planKey
+    const target = ids ?? scope
     setBusy('plan')
     try {
       const got: Item[] =
         tab === 'wav'
-          ? await window.api.planWav(scope)
+          ? await window.api.planWav(target)
           : tab === 'cover'
-            ? await window.api.planCover(scope)
+            ? await window.api.planCover(target)
             : tab === 'dlsite'
-              ? await window.api.planCoverSave(scope)
+              ? await window.api.planCoverSave(target)
               : tab === 'subs'
-                ? await window.api.planSubExport(scope)
-                : await window.api.planRename(scope, nameKind)
-      setPlanned({ tab, items: got })
-      setOn(new Set(got.filter((x) => defaultOn(tab, x)).map((x) => x.id)))
+                ? await window.api.planSubExport(target)
+                : await window.api.planRename(target, nameKind)
+      const ticked = got.filter((x) => defaultOn(tab, x)).map((x) => x.id)
+      setPlans((ps) => {
+        const old = ps[key]
+        if (!ids || !old) return { ...ps, [key]: { items: got, on: new Set(ticked) } }
+        const kept = old.items.filter((x) => !ids.includes(x.workId) && old.on.has(x.id)).map((x) => x.id)
+        return { ...ps, [key]: { items: mergeWorks(old.items, got, ids), on: new Set([...kept, ...ticked]) } }
+      })
     } finally {
       setBusy(null)
     }
   }
-  // the folders read again first (files changed outside the app show up), then this tab's check
+  // 빠른 스캔 first (new and gone works, works whose audio files changed —
+  // a whole scan is in 설정), then this tab's check
   const scanLibrary = async (): Promise<void> => {
     setBusy('scan')
     try {
-      await window.api.scan()
+      await window.api.scan(true)
       await useStore.getState().loadWorks()
     } finally {
       setBusy(null)
@@ -1188,8 +1248,12 @@ export default function ToolsView(): JSX.Element {
   const editName = (it: RenameItem, n: string): void => {
     const safe = n.replace(/[\\/:*?"<>|]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 0xfee0)).replace(/[. ]+$/, '') || '_'
     const to = it.from.replace(/[^\\/]*$/, () => safe)
-    setPlanned((p) => p && { ...p, items: p.items.map((x) => (x.id === it.id ? { ...(x as RenameItem), to, problem: to.length > 259 ? 'too-long' : undefined } : x)) })
-    setOn((o) => new Set(o).add(it.id))
+    setPlans((ps) => {
+      const p = ps[planKey]
+      if (!p) return ps
+      const list = p.items.map((x) => (x.id === it.id ? { ...(x as RenameItem), to, problem: to.length > 259 ? ('too-long' as const) : undefined } : x))
+      return { ...ps, [planKey]: { items: list, on: new Set(p.on).add(it.id) } }
+    })
   }
 
   // 이름: folder names only, or every name
@@ -1219,7 +1283,9 @@ export default function ToolsView(): JSX.Element {
     useStore.getState().showToast({ ok: r.ok, message: r.failed.length ? `${r.message} — ${r.failed[0]}` : r.message })
     void useStore.getState().loadWorks()
     reloadHistory()
-    await plan()
+    // files changed: other tabs' results may be out of date
+    setPlans((ps) => (ps[planKey] ? { [planKey]: ps[planKey] } : {}))
+    await plan([...new Set(chosen.map((x) => x.workId))])
   }
 
   const byWork = useMemo(() => {
@@ -1266,7 +1332,7 @@ export default function ToolsView(): JSX.Element {
     <button
       key={k}
       className={`mini ${(mode === 'folder' ? nameKind : appNameKind) === k ? 'on' : ''}`}
-      onClick={() => (setNameKind(k), setPlanned(null))}
+      onClick={() => setNameKind(k)}
     >
       {l}
     </button>
@@ -1381,6 +1447,9 @@ export default function ToolsView(): JSX.Element {
         <>
           <div className="tools-summary">
             <span>{shown.length ? summary() : '바꿀 파일이 없습니다.'}</span>
+            {tab === 'rename' && nameKind === 'translate' && (
+              <span className="hint">번역해 둔 이름만 나옵니다. 아직 번역하지 않은 이름은 프로그램 내 변경 › 이름 › 일본어 이름 번역에서 먼저 번역해 주세요.</span>
+            )}
             <span className="grow" />
             {shown.length > 0 && (
               <button className="btn primary" disabled={!chosen.length || !!busy} onClick={() => setAsk(true)}>

@@ -8,6 +8,7 @@ import { clock, length } from '../format'
 import {
   CleaningServicesIcon,
   CloudDownloadIcon,
+  DriveFileRenameOutlineIcon,
   FolderOpenIcon,
   GraphicEqIcon,
   HistoryIcon,
@@ -216,6 +217,21 @@ export default function WorkPage(): JSX.Element | null {
           >
             <TranslateIcon />
           </button>
+          {w.dlTitle && (
+            <button
+              className="mini icon"
+              title="DLsite 제목으로 다시 짓기 (폴더 이름 대신 DLsite 일본어 제목을 번역, 표시만)"
+              onClick={async () => {
+                const st = useStore.getState()
+                const r = await window.api.translateDlsiteTitle(w.id)
+                st.showToast(r.ok && st.settings?.nameDisplay !== 'translated' ? { ...r, message: `${r.message} — 설정 › 이름 표시에서 번역한 이름을 고르면 보입니다` } : r)
+                void st.loadWorks()
+                void st.refreshWork(w.id)
+              }}
+            >
+              <DriveFileRenameOutlineIcon />
+            </button>
+          )}
           <button
             className="mini icon"
             title="폴더 열기"

@@ -84,6 +84,7 @@ export const IPC = {
   testTranslator: 'env:translate:test',
   translateNames: 'env:translate:names',
   translateNamesOf: 'env:translate:namesOf',
+  translateDlsiteTitle: 'env:translate:dlsiteTitle',
   nameStatus: 'env:translate:nameStatus',
   setCoverPref: 'env:library:coverPref',
   coverChoices: 'env:library:coverChoices',
@@ -250,6 +251,7 @@ export interface Api {
   testTranslator: () => Promise<JobSummary>
   translateNames: (workId: number) => Promise<JobSummary> // shown when 이름 표시 = 번역한 이름
   translateNamesOf: (workIds: number[], onlyMissing: boolean, foldersOnly?: boolean) => Promise<JobSummary> // one job per work
+  translateDlsiteTitle: (workId: number) => Promise<JobSummary> // the title from DLsite's Japanese title (shown only)
   nameStatus: (workIds: number[] | null, foldersOnly?: boolean) => Promise<NameStatus[]>
   setCoverPref: (workIds: number[], pref: 'folder' | 'dlsite' | null) => Promise<void>
   // 표지: the pictures a work's cover can be, and the pick (null = automatic)

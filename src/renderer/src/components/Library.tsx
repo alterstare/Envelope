@@ -50,27 +50,33 @@ export async function addLibraryFolder(): Promise<void> {
 }
 
 // Where the library was scrolled to (kept while the app runs): the card at
-// the top of the view and how far it sat from the top — the layout can come
-// back slightly different (이어 듣기 row, card sizes measured after the first
-// paint), so the card is lined up again rather than a pixel offset reused.
-const libAnchor = { id: null as string | null, nth: 0, offset: 0, top: 0 }
-const ITEM = '[data-wid]'
+// the top of the view, its place in the list and how far it sat from the top
+// — the layout can come back slightly different (이어 듣기 row, card sizes
+// measured after the first paint), so a card is lined up again rather than a
+// pixel offset reused. Only the list's cards count: a work just played shows
+// in the 이어 듣기 row at the top too, and lining that one up went to the top.
+// A work that moved in the list (sorted by 최근 재생 …) gives its old place
+// to the card there now.
+const libAnchor = { id: null as string | null, at: 0, offset: 0, top: 0 }
+const listCards = (home: HTMLElement): HTMLElement[] => [...home.querySelectorAll<HTMLElement>('[data-wid]')].filter((x) => !x.closest('.shelf-row'))
 function saveAnchor(home: HTMLElement): void {
   const top = home.getBoundingClientRect().top
-  const items = [...home.querySelectorAll<HTMLElement>(ITEM)]
-  const first = items.find((x) => x.getBoundingClientRect().bottom > top + 1)
+  const items = listCards(home)
+  const at = items.findIndex((x) => x.getBoundingClientRect().bottom > top + 1)
+  const first = items[at]
   libAnchor.top = home.scrollTop
   libAnchor.id = home.scrollTop > 0 && first ? first.dataset.wid! : null
-  libAnchor.nth = first ? items.filter((x) => x.dataset.wid === first.dataset.wid).indexOf(first) : 0
+  libAnchor.at = Math.max(0, at)
   libAnchor.offset = first ? first.getBoundingClientRect().top - top : 0
 }
 function restoreAnchor(home: HTMLElement): void {
-  if (!libAnchor.id) {
+  const items = listCards(home)
+  const same = items.find((x) => x.dataset.wid === libAnchor.id)
+  const el = !libAnchor.id ? null : same && Math.abs(items.indexOf(same) - libAnchor.at) <= 1 ? same : items[libAnchor.at]
+  if (!el) {
     home.scrollTop = libAnchor.top
     return
   }
-  const el = [...home.querySelectorAll<HTMLElement>(`[data-wid="${libAnchor.id}"]`)][libAnchor.nth]
-  if (!el) return
   home.scrollTop += el.getBoundingClientRect().top - home.getBoundingClientRect().top - libAnchor.offset
 }
 

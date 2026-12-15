@@ -8,7 +8,7 @@ import type { CoverItem, RenameItem, ToolResult, WavItem } from '../../shared/ty
 import type { Db } from '../db'
 import type { ActionLog } from '../actionLog'
 import type { JobContext } from '../queue'
-import { WAV_HOLD_DIR, readDir, workTitle } from '../library/scan'
+import { WAV_HOLD_DIR, fileStat, readDir, workTitle } from '../library/scan'
 import { seOf } from '../library/roles'
 import { isInside } from '../media'
 import { splitCode } from '../../shared/split'
@@ -63,7 +63,7 @@ const lower = (s: string): string => nfkc(s).toLowerCase()
 
 async function seconds(path: string): Promise<number | null> {
   try {
-    return (await probe(path, (await fs.stat(path)).size)).duration
+    return (await probe(path, (await fileStat(path)).size)).duration
   } catch {
     return null
   }
@@ -131,7 +131,7 @@ export async function planWav(db: Db, ids: number[] | null, ctx?: JobContext): P
       const wavs = list.filter((f) => extname(f).toLowerCase() === '.wav')
       const mp3s = list.filter((f) => extname(f).toLowerCase() === '.mp3')
       for (const wav of wavs) {
-        const base = { id: itemId(wav), workId: w.id, workTitle: w.title, wav, bytes: (await fs.stat(wav)).size }
+        const base = { id: itemId(wav), workId: w.id, workTitle: w.title, wav, bytes: (await fileStat(wav)).size }
         const wavSeconds = await seconds(wav)
         const exact = mp3s.find((m) => lower(stemOf(m)) === lower(stemOf(wav)))
         const near = exact ? undefined : mp3s.find((m) => trackKey(stemOf(m)) === trackKey(stemOf(wav)))
@@ -198,7 +198,7 @@ export async function runWav(
       const wp = (db.prepare('SELECT path FROM works WHERE id = ?').get(it.workId) as { path: string } | undefined)?.path
       if (!wp || !isInside(it.wav, wp) || !isInside(it.mp3, wp)) throw new Error('mp3와 wav가 같은 작품 폴더에 있지 않습니다')
       if (it.kind === 'convert' && dirname(it.mp3) !== dirname(it.wav)) throw new Error('mp3는 wav 옆에 만듭니다')
-      const wavNow = await fs.stat(it.wav)
+      const wavNow = await fileStat(it.wav)
       if (wavNow.size !== it.bytes) throw new Error('확인한 뒤 wav가 바뀌었습니다. 다시 확인해 주세요')
       if (it.kind !== 'convert') {
         const w = await seconds(it.wav)
@@ -217,7 +217,7 @@ export async function runWav(
         const part = `${it.mp3}.part`
         try {
           await deps.encode(it.wav, part, { bitrate: deps.bitrate }, ctx.signal, (p) => ctx.report(i + p, todo.length, `mp3로 바꾸는 중 · ${name}`))
-          const got = (await probe(part, (await fs.stat(part)).size, 'mp3')).duration
+          const got = (await probe(part, (await fileStat(part)).size, 'mp3')).duration
           if (got === null || it.wavSeconds === null || Math.abs(got - it.wavSeconds) > SAME_LENGTH_S)
             throw new Error(`만든 mp3의 길이가 다릅니다 (${clock(got)} / ${clock(it.wavSeconds)})`)
           await fs.rename(part, it.mp3)
@@ -225,7 +225,7 @@ export async function runWav(
           await fs.rm(part, { force: true })
           throw e
         }
-        const st = await fs.stat(it.wav)
+        const st = await fileStat(it.wav)
         await fs.utimes(it.mp3, st.atime, st.mtime) // keeps date sorting
       } else ctx.report(i, todo.length, `휴지통으로 보내는 중 · ${name}`)
       // Where there is no Recycle Bin (a network drive / NAS) Windows refuses
@@ -325,7 +325,7 @@ export async function runCover(
       }
       const backup = join(opts.backupsDir, `${itemId(it.track, String(Date.now()))}.id3`)
       await fs.writeFile(backup, await readTag(it.track))
-      const st = await fs.stat(it.track)
+      const st = await fileStat(it.track)
       const out = NodeID3.update(
         { image: { mime: 'image/jpeg', type: { id: 3, name: 'front cover' }, description: '', imageBuffer: jpeg } },
         await fs.readFile(it.track)

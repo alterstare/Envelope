@@ -55,8 +55,11 @@ export interface Settings {
   geminiModel: string
   llmProvider: 'groq' | 'openrouter' | 'mistral' | 'ollama' | 'custom' // OpenAI-compatible
   llmBaseUrl: string // custom provider
+  ollamaBaseUrl: string // Ollama's address ('' = this PC, LLM_BASE.ollama)
   llmModel: string
   llmApiKey: string // empty + Groq = the 받아쓰기 key
+  llmNoThinking: boolean // 추론 끄기: reasoning models answer without thinking (core/translate llmTranslator)
+  llmParallel: number // 동시 요청: requests at once to a local server (Ollama / 직접 입력; 이름 번역)
   translatePrompt: string // extra instructions for LLM translation
   allowAudioUpload: boolean // 음성을 밖으로 보내기 (Groq 받아쓰기)
   allowTextUpload: boolean // 글자를 밖으로 보내기 (번역)

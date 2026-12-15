@@ -130,6 +130,10 @@ export type MobileEdit =
   | { op: 'image'; at: number; work: string; groupKey: string; image: string | null } // 지금 재생 picture of a track (rel)
   | { op: 'bookmark'; at: number; work: string; action: 'add' | 'delete'; groupKey: string; position: number; name?: string }
   | { op: 'group'; at: number; action: 'create' | 'rename' | 'delete'; name: string; to?: string }
+  // 이름 번역 on the phone: path (relative to the library folder; the work's own
+  // rel = its title) → translated name, as Envelope keeps them (codes and track
+  // numbers kept, no extension)
+  | { op: 'names'; at: number; work: string; engine: string; names: Record<string, string> }
 
 export interface MobileEditFile {
   format: typeof EDITS_FORMAT

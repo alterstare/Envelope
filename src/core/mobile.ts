@@ -230,6 +230,18 @@ export async function applyEdits(db: Db, root: string, files: string[], onFavori
       }
       const id = ids.get(e.work)
       if (id === undefined) continue // not in this PC's library (any more)
+      if (e.op === 'names') {
+        // 이름 번역 made on the phone: kept as if translated here (names
+        // table, by path) — only paths inside that work
+        const folder = e.work.split('|')[0]
+        const put = db.prepare(
+          'INSERT INTO names (path, translated, engine, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET translated = excluded.translated, engine = excluded.engine, updated_at = excluded.updated_at'
+        )
+        for (const [rel, t] of Object.entries(e.names ?? {}))
+          if (t.trim() && (rel === e.work || rel.startsWith(folder + '/')) && !rel.split('/').includes('..')) put.run(join(root, ...rel.split('/')), t.trim(), `phone:${e.engine}`, e.at)
+        n++
+        continue
+      }
       if (e.op === 'work') {
         const st = e.set
         if (st.favorite !== undefined) {

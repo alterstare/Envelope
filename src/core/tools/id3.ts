@@ -1,6 +1,7 @@
 // ID3v2 tag region of an mp3: read without loading the whole file, back it up,
 // put a backed-up region back (undo of 썸네일 넣기).
 import { promises as fs } from 'fs'
+import { fileStat } from '../library/scan'
 
 async function head(path: string, n: number): Promise<Buffer> {
   const fh = await fs.open(path, 'r')
@@ -53,7 +54,7 @@ export async function hasCover(path: string): Promise<boolean> {
 // temporary file first, then swapped in.
 export async function replaceTag(path: string, tag: Buffer): Promise<void> {
   const cur = await tagLength(path)
-  const st = await fs.stat(path)
+  const st = await fileStat(path)
   const data = await fs.readFile(path)
   const tmp = `${path}.env-tmp`
   await fs.writeFile(tmp, Buffer.concat([tag, data.subarray(cur)]))

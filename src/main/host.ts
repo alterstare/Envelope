@@ -186,11 +186,13 @@ function registerIpc(): void {
   ipcMain.handle(IPC.saveSubtitle, (_e, id: number, lang: SubLang, cues: Cue[], ow?: boolean) => core.saveSubtitle(id, lang, cues, ow))
   ipcMain.handle(IPC.setSubOffset, (_e, w: number, k: string, o: number) => core.setSubOffset(w, k, o))
 
-  // 파일 정리: files changed → rescan so the library follows.
-  const tool = async (p: Promise<ToolResult>): Promise<ToolResult> => {
+  // 파일 정리: files changed → the works it touched are read again so the
+  // library follows (not the whole library — slow on a NAS).
+  const tool = async (p: Promise<ToolResult>, ids: number[]): Promise<ToolResult> => {
     try {
       const r = await p
-      await scanJob()
+      await core.rescanWorks([...new Set(ids)]).done.catch(() => undefined)
+      changed()
       return r
     } catch (e) {
       if (e instanceof CancelledError) return { ok: false, message: '취소했습니다.', done: 0, failed: [] }
@@ -199,13 +201,14 @@ function registerIpc(): void {
   }
   const trash = (p: string): Promise<void> => shell.trashItem(p)
   ipcMain.handle(IPC.planWav, (_e, ids: number[] | null) => core.planWav(ids).done)
-  ipcMain.handle(IPC.runWav, (_e, items: WavItem[]) => tool(core.runWav(items, trash).done))
+  const workIds = (items: { workId: number }[]): number[] => items.map((x) => x.workId)
+  ipcMain.handle(IPC.runWav, (_e, items: WavItem[]) => tool(core.runWav(items, trash).done, workIds(items)))
   ipcMain.handle(IPC.planCover, (_e, ids: number[] | null) => core.planCover(ids).done)
-  ipcMain.handle(IPC.runCover, (_e, items: CoverItem[]) => tool(core.runCover(items).done))
+  ipcMain.handle(IPC.runCover, (_e, items: CoverItem[]) => tool(core.runCover(items).done, workIds(items)))
   ipcMain.handle(IPC.duplicates, () => core.duplicates())
   ipcMain.handle(IPC.notDuplicate, (_e, key: string, ids: number[], label: string) => core.notDuplicate(key, ids, label))
   ipcMain.handle(IPC.planSetAside, (_e, ids: number[]) => core.planSetAside(ids))
-  ipcMain.handle(IPC.runSetAside, (_e, items: SetAsideItem[]) => tool(core.runSetAside(items).done))
+  ipcMain.handle(IPC.runSetAside, (_e, items: SetAsideItem[]) => tool(core.runSetAside(items).done, workIds(items)))
   ipcMain.handle(IPC.planRename, (_e, ids: number[] | null, mode?: 'repair' | 'translate' | 'original') => core.planRename(ids, mode).done)
   // a cover's main colour: only pictures of the library or DLsite covers
   ipcMain.handle(IPC.coverColour, (_e, p: string) =>
@@ -217,10 +220,10 @@ function registerIpc(): void {
     return r
   })
   ipcMain.handle(IPC.planSubExport, (_e, ids: number[] | null) => core.planSubExport(ids).done)
-  ipcMain.handle(IPC.runSubExport, (_e, items: SubExportItem[]) => tool(core.runSubExport(items).done))
+  ipcMain.handle(IPC.runSubExport, (_e, items: SubExportItem[]) => tool(core.runSubExport(items).done, workIds(items)))
   ipcMain.handle(IPC.planCoverSave, (_e, ids: number[] | null) => core.planCoverSave(ids).done)
-  ipcMain.handle(IPC.runCoverSave, (_e, items: CoverSaveItem[]) => tool(core.runCoverSave(items).done))
-  ipcMain.handle(IPC.runRename, (_e, items: RenameItem[]) => tool(core.runRename(items).done))
+  ipcMain.handle(IPC.runCoverSave, (_e, items: CoverSaveItem[]) => tool(core.runCoverSave(items).done, workIds(items)))
+  ipcMain.handle(IPC.runRename, (_e, items: RenameItem[]) => tool(core.runRename(items).done, workIds(items)))
   ipcMain.handle(IPC.history, () => core.history())
   ipcMain.handle(IPC.fetchDlsite, (_e, ids: number[] | null) => dlsiteJob(ids))
   ipcMain.handle(IPC.showInFolder, (_e, p: string) => {
@@ -307,11 +310,22 @@ function registerIpc(): void {
       return { ok: false, message: String((e as Error)?.message ?? e) }
     }
   })
+  ipcMain.handle(IPC.translateDlsiteTitle, async (_e, id: number): Promise<JobSummary> => {
+    try {
+      const n = await core.translateDlsiteTitle(id).done
+      changed()
+      return n ? { ok: true, message: 'DLsite 제목을 번역해 제목을 바꿨습니다' } : { ok: false, message: '번역 결과가 비어 있습니다' }
+    } catch (e) {
+      if (e instanceof CancelledError) return { ok: false, message: '취소했습니다.' }
+      return { ok: false, message: String((e as Error)?.message ?? e) }
+    }
+  })
   ipcMain.handle(IPC.translateNamesOf, async (_e, ids: number[], onlyMissing: boolean, foldersOnly?: boolean): Promise<JobSummary> => {
     try {
       const r = await core.translateNamesOf(ids, onlyMissing, !!foldersOnly).done
       changed()
-      const parts = [r.names ? `이름 ${r.names}개를 번역했습니다` : '번역할 일본어 이름이 없습니다']
+      // nothing translated because the jobs failed: say only that
+      const parts = r.names ? [`이름 ${r.names}개를 번역했습니다`] : r.failed.length ? [] : ['번역할 일본어 이름이 없습니다']
       if (r.failed.length) parts.push(`실패 ${r.failed.length} — ${r.failed[0]}`)
       return { ok: !r.failed.length, message: parts.join(' · ') }
     } catch (e) {
@@ -373,6 +387,14 @@ function registerIpc(): void {
   })
   ipcMain.handle(IPC.undo, async () => {
     const a = await core.log.undo()
+    if (a) {
+      // Only the works the undo put back are read again (no library scan),
+      // plus a quick scan when a work folder came back.
+      const { ids, outside } = core.undoneWorks(a.payload)
+      if (outside) await core.runScan(false, true).done.catch(() => undefined)
+      await core.rescanWorks(ids).done.catch(() => undefined)
+      changed()
+    }
     return { ok: true, label: a ? ((a.payload as { label?: string })?.label ?? a.type) : null }
   })
   ipcMain.handle(IPC.redo, async () => {

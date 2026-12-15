@@ -422,9 +422,11 @@ function nameTitle(w: WorkRow, s: Settings, names: Map<string, string> | undefin
   return names && shown !== w.title && titleLang(w.title) === 'ko' && titleLang(shown) === 'ja' ? w.title : shown
 }
 
-// What 이름 번역 translates for a work's title: the folder title, or — when
-// that is only the code (or has no Japanese) and isn't Korean — DLsite's.
-export function titleToTranslate(w: { title: string; code: string | null; dl_title: string | null }): string {
+// What 이름 번역 translates for a work's title: with 제목 표시 › DLsite 제목,
+// DLsite's Japanese title; else the folder title, or — when that is only the
+// code (or has no Japanese) and isn't Korean — DLsite's.
+export function titleToTranslate(w: { title: string; code: string | null; dl_title: string | null }, s?: Pick<Settings, 'titleSource'>): string {
+  if (s?.titleSource === 'dlsite' && w.dl_title && needsTranslation(w.dl_title)) return w.dl_title
   if (needsTranslation(w.title) || titleLang(w.title) === 'ko') return w.title
   return w.dl_title && needsTranslation(w.dl_title) ? w.dl_title : w.title
 }

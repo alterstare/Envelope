@@ -24,6 +24,7 @@ export interface Translator {
   readonly id: string
   readonly llm: boolean // understands context / glossary / JSON ids
   readonly batch?: number // lines per call (default: 40 for LLMs, 50 otherwise)
+  readonly parallel?: number // requests at once where a job allows (local servers; default 1)
   translate(lines: string[], before: string[], after: string[], ctx: TranslateCtx): Promise<string[]>
 }
 
@@ -178,7 +179,8 @@ class LlmTranslator implements Translator {
   constructor(
     readonly id: string,
     private call: (prompt: string, ctx: TranslateCtx, maxTokens: number) => Promise<string>,
-    private thinking = false
+    private thinking = false,
+    readonly parallel = 1
   ) {}
   async translate(lines: string[], before: string[], after: string[], ctx: TranslateCtx): Promise<string[]> {
     const items = lines.map((text, i) => ({ id: i + 1, text }))
@@ -215,13 +217,70 @@ export function geminiTranslator(s: Settings, fetchFn: Fetch = fetch): Translato
   })
 }
 
+// "fetch failed" says nothing: the reason is in its cause.
+function netReason(e: unknown): string {
+  const c = (e as { cause?: { code?: string; message?: string } })?.cause
+  const code = c?.code ?? ''
+  if (code === 'ECONNREFUSED') return '서버가 꺼져 있거나 주소 · 포트가 다릅니다'
+  if (code === 'ENOTFOUND' || code === 'EAI_AGAIN') return '주소를 찾지 못했습니다'
+  if (/TIMEOUT/i.test(code) || code === 'ETIMEDOUT') return '서버가 응답하지 않습니다 (시간 초과)'
+  if (code === 'ECONNRESET' || code === 'UND_ERR_SOCKET') return '서버가 연결을 끊었습니다'
+  return [c?.message, (e as Error)?.message].filter(Boolean).join(' — ') || String(e)
+}
+
+// The text of a streamed answer (lines "data: {choices: [{delta: {content}}]}").
+export function sseContent(txt: string): string {
+  let out = ''
+  for (const line of txt.split(/\r?\n/)) {
+    const m = line.match(/^data:\s*(.*)$/)
+    if (!m || m[1] === '[DONE]') continue
+    try {
+      const d = JSON.parse(m[1]) as { choices?: { delta?: { content?: string } }[]; error?: { message?: string } }
+      if (d.error) throw new Error(d.error.message ?? 'LLM 오류')
+      out += d.choices?.[0]?.delta?.content ?? ''
+    } catch (e) {
+      if (e instanceof SyntaxError) continue
+      throw e
+    }
+  }
+  return out
+}
+
 export function llmTranslator(s: Settings, fetchFn: Fetch = fetch): Translator {
-  const base = (s.llmProvider === 'custom' ? s.llmBaseUrl : LLM_BASE[s.llmProvider] || s.llmBaseUrl).replace(/\/$/, '')
+  const base = (
+    s.llmProvider === 'custom' ? s.llmBaseUrl : s.llmProvider === 'ollama' ? s.ollamaBaseUrl || LLM_BASE.ollama : LLM_BASE[s.llmProvider] || s.llmBaseUrl
+  ).replace(/\/$/, '')
   const key = s.llmApiKey || (s.llmProvider === 'groq' ? s.groqApiKey : '')
-  // reasoning models: Qwen3 can switch thinking off; gpt-oss only down to "low"
-  const qwen = /qwen3/i.test(s.llmModel)
+  const qwen = /qwen/i.test(s.llmModel)
   const gptOss = /gpt-oss/i.test(s.llmModel)
+  // 추론 끄기 (llmNoThinking, default on): reasoning models answer without
+  // thinking. Each provider takes its own switch — Groq and Mistral reject
+  // fields they don't know, so nothing is sent blindly:
+  //   groq       — reasoning_effort (Qwen3 'none'; gpt-oss only down to 'low')
+  //   openrouter — reasoning.enabled false
+  //   ollama     — reasoning_effort 'none' + think false (gpt-oss: 'low'), and
+  //                chat_template_kwargs too: a llama.cpp server on Ollama's
+  //                place reads only that (both ignore what they don't know)
+  //   custom     — chat_template_kwargs.enable_thinking false (llama.cpp, vLLM, SGLang)
+  //   mistral    — nothing (no switch)
+  // Qwen then samples with its non-thinking values (temperature 0.7, top_p 0.8).
+  const noThink = s.llmNoThinking !== false
+  const sampling: Record<string, unknown> = noThink && qwen ? { temperature: 0.7, top_p: 0.8 } : { temperature: 0.2 }
+  if (noThink) {
+    if (s.llmProvider === 'groq') {
+      if (/qwen3/i.test(s.llmModel)) sampling.reasoning_effort = 'none'
+      else if (gptOss) sampling.reasoning_effort = 'low'
+    } else if (s.llmProvider === 'openrouter') sampling.reasoning = { enabled: false }
+    else if (s.llmProvider === 'ollama') {
+      sampling.reasoning_effort = gptOss ? 'low' : 'none'
+      if (!gptOss) (sampling.think = false), (sampling.chat_template_kwargs = { enable_thinking: false })
+    } else if (s.llmProvider === 'custom') sampling.chat_template_kwargs = { enable_thinking: false }
+  }
   const name = { groq: 'Groq', openrouter: 'OpenRouter', mistral: 'Mistral', ollama: 'Ollama', custom: 'LLM' }[s.llmProvider]
+  // A local server answers in a stream: without one it sends nothing until
+  // the whole answer is made, and fetch gives up after 5 minutes of that
+  // ("fetch failed") — a slow model / a request waiting for a free slot.
+  const local = s.llmProvider === 'ollama' || s.llmProvider === 'custom'
   return new LlmTranslator(
     `llm:${s.llmProvider}:${s.llmModel}`,
     async (prompt, ctx, maxTokens) => {
@@ -236,20 +295,27 @@ export function llmTranslator(s: Settings, fetchFn: Fetch = fetch): Translator {
             signal: ctx.signal,
             body: JSON.stringify({
               model: s.llmModel,
-              temperature: 0.2,
+              ...sampling,
               max_tokens: maxTokens,
-              messages: [{ role: 'user', content: prompt }],
-              ...(s.llmProvider === 'groq' && qwen ? { reasoning_effort: 'none' } : {}),
-              ...(s.llmProvider === 'groq' && gptOss ? { reasoning_effort: 'low' } : {})
+              ...(local ? { stream: true } : {}),
+              messages: [{ role: 'user', content: prompt }]
             })
+          }).catch((e: unknown) => {
+            if (ctx.signal?.aborted) throw e
+            throw new Error(`${name} 서버에 연결하지 못했습니다 (${base}): ${netReason(e)}`)
           }),
         ctx,
         s.llmProvider === 'groq' ? TRANSLATE.groqGapMs : 0
       )
+      if (/^\s*data:/.test(txt)) return sseContent(txt)
       const data = JSON.parse(txt) as { choices?: { message?: { content?: string } }[] }
       return String(data.choices?.[0]?.message?.content ?? '')
     },
-    gptOss
+    // still thinks: gpt-oss always, other reasoning models with 추론 끄기 off
+    gptOss || (!noThink && /qwen3|deepseek-r1|reason|think/i.test(s.llmModel)),
+    // 동시 요청: a local server answers several at once (llama.cpp --parallel,
+    // OLLAMA_NUM_PARALLEL); the clouds have per-minute limits — one at a time
+    s.llmProvider === 'ollama' || s.llmProvider === 'custom' ? Math.max(1, s.llmParallel ?? 1) : 1
   )
 }
 
@@ -426,34 +492,47 @@ export function translateStream(
   const trackEnd = (i: number): number => Math.min(lines.length, ...breaks.filter((b) => b > i))
   const size = tr.batch ?? (tr.llm ? TRANSLATE.batch : 50)
   let done = 0
-  const run = async (from: number, to: number, depth: number): Promise<void> => {
+  // idx: the lines (indices into `lines`) of one request. An answer missing
+  // some lines keeps the ones it has and asks only for the rest; an answer
+  // with none is asked again, then split.
+  const run = async (idx: number[], depth: number): Promise<void> => {
     ctx.signal?.throwIfAborted()
-    const idx = send.slice(from, to)
     const part = idx.map((i) => lines[i])
     const lo = idx[0]
     const hi = idx[idx.length - 1]
     const ctxOn = tr.llm && ctx.kind !== 'align' // finding places needs no context: fewer tokens
     const before = ctxOn ? lines.slice(Math.max(trackStart(lo), lo - TRANSLATE.context), lo) : []
     const after = ctxOn ? lines.slice(hi + 1, Math.min(trackEnd(hi), hi + 1 + TRANSLATE.context)) : []
+    const ok = (g: string[], i: number): boolean => !!g[i]?.trim() || !part[i].trim()
     let got: string[] = []
     let lastErr: unknown = null
     for (let a = 0; a <= TRANSLATE.retries; a++) {
       try {
         got = await tr.translate(tr.llm ? part : part.map((l) => applyGlossary(l, ctx.glossary)), before, after, ctx)
-        if (got.length === part.length && got.every((g, i) => g.trim() || !part[i].trim())) break
+        if (got.length === part.length && part.some((_, i) => ok(got, i))) break
       } catch (e) {
         if (ctx.signal?.aborted || e instanceof TranslateStop) throw e
         lastErr = e
       }
     }
-    const bad = got.length !== part.length || got.some((g, i) => !g.trim() && part[i].trim())
-    if (bad && part.length > 1 && depth < 6) {
-      const mid = from + Math.ceil(part.length / 2)
-      await run(from, mid, depth + 1)
-      await run(mid, to, depth + 1)
-      return
+    const fit = got.length === part.length
+    const missing = fit ? idx.filter((_, i) => !ok(got, i)) : idx
+    if (missing.length && depth < 6) {
+      if (missing.length < idx.length) {
+        // keep what came back, ask again for the rest
+        idx.forEach((li, i) => ok(got, i) && (out[li] = got[i]))
+        done += idx.length - missing.length
+        onProgress?.(done, send.length)
+        return run(missing, depth + 1)
+      }
+      if (part.length > 1) {
+        const mid = Math.ceil(part.length / 2)
+        await run(idx.slice(0, mid), depth + 1)
+        await run(idx.slice(mid), depth + 1)
+        return
+      }
     }
-    if (bad && !got.length && lastErr) throw lastErr
+    if (!got.length && lastErr) throw lastErr
     idx.forEach((li, i) => (out[li] = got[i] ?? ''))
     done += part.length
     onProgress?.(done, send.length)
@@ -473,7 +552,7 @@ export function translateStream(
       }
       if (sent >= send.length) break
       const to = Math.min(send.length, sent + size)
-      await run(sent, to, 0)
+      await run(send.slice(sent, to), 0)
       sent = to
       if (opts.onDone) {
         const upTo = sent < send.length ? send[sent] : lines.length

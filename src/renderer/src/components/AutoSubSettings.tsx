@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react'
 import type { JSX } from 'react'
 import { useStore } from '../store'
 import type { EngineStatus, GlossaryEntry, Settings, WhisperModelId } from '../../../shared/types'
-import { Dropdown } from './ui'
+import { Dropdown, Stepper } from './ui'
 import { useDraft } from './settingsDraft'
 import { AddIcon, CheckIcon, CloudDownloadIcon, DeleteIcon, FileOpenIcon, FolderOpenIcon, ArrowForwardIcon } from './icons'
 
@@ -260,12 +260,25 @@ export default function AutoSubSettings(): JSX.Element | null {
                 <Field wide value={s.llmBaseUrl} placeholder="https://…/v1" onSave={(v) => set({ llmBaseUrl: v })} />
               </Row>
             )}
+            {s.llmProvider === 'ollama' && (
+              <Row label="주소" hint="비우면 이 PC의 Ollama를 씁니다.">
+                <Field value={s.ollamaBaseUrl} placeholder="http://127.0.0.1:11434/v1" onSave={(v) => set({ ollamaBaseUrl: v })} />
+              </Row>
+            )}
             <Row label="모델">
               <Field value={s.llmModel} placeholder="qwen/qwen3.8-27b" onSave={(v) => set({ llmModel: v })} />
             </Row>
             {s.llmProvider !== 'ollama' && (
               <Row label="API 키">
                 <Field secret value={s.llmApiKey} placeholder={s.llmProvider === 'groq' ? '비우면 받아쓰기 키' : ''} onSave={(v) => set({ llmApiKey: v })} />
+              </Row>
+            )}
+            <Row label="추론 끄기" hint="번역할 때 추론(thinking) 모델이 생각 없이 바로 답하게 합니다. 줄마다 생성량이 번역문 분량으로 줄어 빠르고 시간이 일정합니다. Qwen 모델은 추론 없는 권장값(temperature 0.7, top_p 0.8)으로 바뀝니다. 서버가 요청을 거부하면 끄세요.">
+              <Seg value={s.llmNoThinking !== false ? 1 : 0} options={[[0, '끄기'], [1, '켜기']]} onChange={(v) => set({ llmNoThinking: !!v })} />
+            </Row>
+            {(s.llmProvider === 'ollama' || s.llmProvider === 'custom') && (
+              <Row label="동시 요청" hint="이름 번역에서 서버에 한 번에 보내는 요청 수입니다. 서버의 동시 처리 수(llama.cpp --parallel, OLLAMA_NUM_PARALLEL)에 맞추세요.">
+                <Stepper value={s.llmParallel ?? 4} min={1} max={16} onChange={(v) => set({ llmParallel: v })} />
               </Row>
             )}
           </>

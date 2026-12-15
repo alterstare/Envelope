@@ -130,4 +130,22 @@ describe('모바일 공유', () => {
     await core.applyMobileEdits(root)
     expect(core.work(id)!.groups[0].image).toBe(c.auto)
   })
+
+  it('keeps the names the phone translated (the pack shows them)', async () => {
+    const root = tempDir()
+    tree(root, { 'RJ01234567 テスト/01_はじまり.mp3': mp3(1) })
+    const core = new EnvCore(':memory:')
+    core.saveSettings({ libraryDirs: [root], mobileShare: true, nameDisplay: 'translated' })
+    await core.runScan().done
+    const at = Date.now()
+    const names = { 'RJ01234567 テスト': 'KO テスト', 'RJ01234567 テスト/01_はじまり.mp3': '01_KO はじまり', '../outside.mp3': 'no', 'other/x.mp3': 'no' }
+    const file: MobileEditFile = { format: EDITS_FORMAT, version: 1, device: 'phone', createdAt: at, basedOn: 0, edits: [{ op: 'names', at, work: 'RJ01234567 テスト', engine: 'google', names }] }
+    mkdirSync(join(root, PACK_EDITS), { recursive: true })
+    writeFileSync(join(root, PACK_EDITS, `phone-${at}.json`), JSON.stringify(file))
+    expect(await core.applyMobileEdits(root)).toBe(1)
+    const w = core.mobileDraft(root).works[0]
+    expect(w.title).toContain('KO テスト')
+    expect(w.tracks[0].title).toBe('01_KO はじまり')
+    core.close()
+  })
 })

@@ -5,7 +5,7 @@
 // when the user picks it; files change only through the rename tool.
 import type { Db } from '../db'
 import type { GlossaryEntry, Translator } from '../translate'
-import { translateLines } from '../translate'
+import { TRANSLATE, translateLines } from '../translate'
 
 // "RJ01234567 ", "01_", "1.", "0-1.", "トラック１_", "Track 2 ", "Tr03-" …
 const PREFIX = /^(?:(?:RJ|VJ|BJ)\d{6,8}[\s_\-]*|[0-9０-９]+(?:[-.][0-9０-９]+)*[._\-)）\s]+|(?:トラック|track|tr\.?)\s*[0-9０-９]+[._\-\s]*)/i
@@ -30,7 +30,9 @@ export interface NameItem {
   name: string // repaired name without extension
 }
 
-// Translate the names (only those with Japanese in them) and store them.
+// Translate the names (only those with Japanese in them) and store them —
+// batch by batch, so a stop keeps what is done. With a local server
+// (tr.parallel > 1) several batches go out at once.
 export async function translateNames(
   db: Db,
   items: NameItem[],
@@ -43,20 +45,43 @@ export async function translateNames(
   const parts = items.map((it) => ({ ...it, ...splitName(it.name) })).filter((p) => p.body.trim() && hasJapanese(p.body))
   const bodies = [...new Set(parts.map((p) => p.body))]
   if (!bodies.length) return 0
-  const out = await translateLines(bodies, tr, { kind: 'name', glossary, signal, onWait }, onProgress)
-  const map = new Map(bodies.map((b, i) => [b, out[i].trim()]))
+  const byBody = new Map<string, typeof parts>()
+  for (const p of parts) byBody.set(p.body, [...(byBody.get(p.body) ?? []), p])
   const put = db.prepare(
     'INSERT INTO names (path, translated, engine, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET translated = excluded.translated, engine = excluded.engine, updated_at = excluded.updated_at'
   )
   let n = 0
-  db.transaction(() => {
-    for (const p of parts) {
-      const t = map.get(p.body)
-      if (!t) continue
-      put.run(p.path, (p.prefix + t).trim(), tr.id, Date.now())
-      n++
+  const store = (got: string[], from: string[]): void =>
+    db.transaction(() => {
+      from.forEach((b, i) => {
+        const t = got[i]?.trim()
+        if (!t) return
+        for (const p of byBody.get(b) ?? []) put.run(p.path, (p.prefix + t).trim(), tr.id, Date.now())
+        n += byBody.get(b)?.length ?? 0
+      })
+    })()
+  const size = tr.batch ?? (tr.llm ? TRANSLATE.batch : 50)
+  const slices: string[][] = []
+  for (let i = 0; i < bodies.length; i += size) slices.push(bodies.slice(i, i + size))
+  const sent = slices.map(() => 0)
+  const progress = (k: number, d: number): void => {
+    sent[k] = d
+    onProgress?.(sent.reduce((a, b) => a + b, 0), bodies.length)
+  }
+  let next = 0
+  const worker = async (): Promise<void> => {
+    while (next < slices.length) {
+      signal?.throwIfAborted()
+      const k = next++
+      try {
+        store(await translateLines(slices[k], tr, { kind: 'name', glossary, signal, onWait }, (d) => progress(k, d)), slices[k])
+      } catch (e) {
+        next = slices.length // the others take no new batch
+        throw e
+      }
     }
-  })()
+  }
+  await Promise.all(Array.from({ length: Math.min(tr.parallel ?? 1, slices.length) }, worker))
   return n
 }
 

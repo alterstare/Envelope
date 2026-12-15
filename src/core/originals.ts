@@ -14,6 +14,7 @@ import type { Db } from './db'
 import { ORIGINALS_FILE, ORIGINALS_TXT, isRecordFile, workEntries } from './tools'
 import { decodeText, parseSubtitle, toVtt } from './subtitle'
 import { splitCode } from '../shared/split'
+import { fileStat } from './library/scan'
 
 export { ORIGINALS_FILE, ORIGINALS_TXT }
 
@@ -59,7 +60,7 @@ async function snapshot(workPath: string): Promise<{ folder: string; entries: Or
     if (e.depth < 0) continue
     const it: OrigEntry = { orig: origOf(e.path), cur: rel(workPath, e.path), dir: e.dir }
     if (!e.dir) {
-      const st = await fs.stat(e.path).catch(() => null)
+      const st = await fileStat(e.path).catch(() => null)
       if (st) Object.assign(it, { size: st.size, mtime: Math.floor(st.mtimeMs) })
     }
     entries.push(it)
@@ -84,7 +85,7 @@ export async function matchRecord(rec: OrigRecord, workPath: string): Promise<Ma
       out.set(cur, r.orig)
       used.add(r)
     } else if (!e.dir) {
-      const st = await fs.stat(e.path).catch(() => null)
+      const st = await fileStat(e.path).catch(() => null)
       if (st) files.push({ cur, size: st.size, mtime: Math.floor(st.mtimeMs) })
     }
   }

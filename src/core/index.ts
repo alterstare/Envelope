@@ -1,7 +1,7 @@
 // Env engine entry. Pure Node (no Electron imports) so the standalone app,
 // Halftone and the tests all drive the same code.
 import { mkdirSync, promises as fsp, readFileSync } from 'fs'
-import { basename, dirname, extname, join } from 'path'
+import { basename, dirname, extname, isAbsolute, join } from 'path'
 import type { CoverChoices, CoverItem, CoverSaveItem, Cue, DupGroup, Group, HistoryEntry, RenameItem, SePref, Settings, SubExportItem, SubLang, SetAsideItem, SubtitleText, ToolResult, WavItem, WorkDetail, WorkSummary } from '../shared/types'
 import * as tools from './tools'
 import type { EncodeFn, TrashFn } from './tools'
@@ -15,7 +15,7 @@ import { loadSettings, saveSettings } from './settings'
 import { CancelledError, JobQueue } from './queue'
 import { ActionLog } from './actionLog'
 import { findWorks, mediaFiles, scanWork, splitByTrackCode, workTitle } from './library/scan'
-import { splitCode } from '../shared/split'
+import { splitCode, workDir } from '../shared/split'
 import * as library from './library'
 import type { ProgressUpdate } from './library'
 import type { AsrEngine, Fetch, WhisperModel } from './asr/engines'
@@ -55,6 +55,9 @@ export interface ScanResult {
   failed: string[]
   offline: string[] // library folders not reachable (drive / NAS off): their works kept
 }
+
+// The job bar's text for a long translation: "2,000/30,000" (names sent / to send).
+const count = (d: number, t: number): string => `${d.toLocaleString()}/${t.toLocaleString()}`
 
 export class EnvCore {
   readonly db: Db
@@ -282,6 +285,65 @@ export class EnvCore {
     )
   }
 
+  // Works an undone action touched: those holding a path named in its
+  // payload. A path in no known work (a set-aside folder put back) needs a
+  // quick scan to bring the work in.
+  undoneWorks(payload: unknown): { ids: number[]; outside: boolean } {
+    const paths: string[] = []
+    const walk = (v: unknown): void => {
+      if (typeof v === 'string') {
+        if (isAbsolute(v)) paths.push(v)
+      } else if (Array.isArray(v)) v.forEach(walk)
+      else if (v && typeof v === 'object') Object.values(v).forEach(walk)
+    }
+    walk(payload)
+    const ws = this.db.prepare('SELECT id, path FROM works').all() as { id: number; path: string }[]
+    const roots = libraryRoots(this.settings())
+    const ids = new Set<number>()
+    let outside = false
+    for (const p of paths) {
+      if (!roots.some((r) => isInside(p, r))) continue // backups, app data
+      const w = ws.filter((x) => isInside(p, x.path) || isInside(x.path, p))
+      if (!w.length) outside = true
+      for (const x of w) ids.add(x.id)
+    }
+    return { ids: [...ids], outside }
+  }
+
+  // After a 파일 정리 run: only the works it touched are read again (a whole
+  // library scan on a NAS takes minutes). A work whose folder is gone (moved
+  // to _중복 작품) leaves the library, as a scan would drop it.
+  rescanWorks(ids: number[]): { id: number; done: Promise<void> } {
+    return this.queue.add(
+      '바뀐 작품 다시 읽기',
+      async (ctx) => {
+        const ws = (this.db.prepare('SELECT id, path, root FROM works').all() as { id: number; path: string; root: string }[]).filter((w) =>
+          ids.includes(w.id)
+        )
+        for (let i = 0; i < ws.length; i++) {
+          if (ctx.signal.aborted) throw new Error('cancelled')
+          const w = ws[i]
+          ctx.report(i, ws.length)
+          // works split out of a folder are rebuilt by the next library scan
+          if (splitCode(w.path)) continue
+          if (!existsSync(w.path)) {
+            this.db.prepare('DELETE FROM works WHERE id = ?').run(w.id)
+            continue
+          }
+          try {
+            library.saveWork(this.db, w.root, await scanWork(w.path, library.knownProbes(this.db, w.path)))
+            await originals.recordWork(this.db, w.id).catch(() => false)
+            await this.scanContent(w.id).catch(() => undefined)
+          } catch {
+            // unreadable now: the next library scan sorts it out
+          }
+        }
+        ctx.report(ws.length, ws.length)
+      },
+      { background: true }
+    )
+  }
+
   // 언어 분류: the scripts (by language) and the subtitle files next to the
   // audio (by language; Envelope's own are marked) — the program's own
   // subtitles are added when listing.
@@ -439,34 +501,52 @@ export class EnvCore {
         items = items.filter((x) => !have.has(x.path))
       }
       let last = { d: 0, t: 0 }
-      return translateNames(
+            return translateNames(
         this.db,
         items,
         tr,
         this.glossary(workId),
         ctx.signal,
-        (d, t) => ((last = { d, t }), ctx.report(d, t, `이름 번역 · ${w.title}`)),
-        (s) => ctx.report(last.d, last.t, s ? `이름 번역 · ${w.title} · 사용 한도 대기 ${s}초` : `이름 번역 · ${w.title}`)
+        (d, t) => ((last = { d, t }), ctx.report(d, t, `이름 번역 ${count(d, t)}`)),
+        (s) => ctx.report(last.d, last.t, s ? `이름 번역 · 사용 한도 대기 ${s}초` : `이름 번역 ${count(last.d, last.t)}`)
       ).finally(() => this.keepRecords([workId]))
     })
+  }
+
+  // 앨범 화면 › DLsite 제목으로 다시 짓기: the work's title translated from
+  // DLsite's Japanese title, whatever the folder is called (names, shown only).
+  translateDlsiteTitle(workId: number): { id: number; done: Promise<number> } {
+    const w = this.db.prepare('SELECT id, path, title, dl_title FROM works WHERE id = ?').get(workId) as
+      | { id: number; path: string; title: string; dl_title: string | null }
+      | undefined
+    if (!w) throw new Error('작품을 찾지 못했습니다')
+    const ja = w.dl_title
+    if (!ja || !needsTranslation(ja)) throw new Error('DLsite 일본어 제목이 없습니다 — DLsite 정보를 먼저 가져오세요')
+    const tr = this.translator()
+    return this.queue.add(`제목 번역 · ${w.title}`, async (ctx) =>
+      translateNames(this.db, [{ path: w.path, name: ja }], tr, this.glossary(workId), ctx.signal).finally(() => this.keepRecords([workId]))
+    )
   }
 
   // Several works: their names go out together — one work's names fill only
   // part of a request, so a request per work spent the per-minute request /
   // token limits (Groq free: 30 a minute) after a few works (429 after 429).
-  // Works sharing a glossary (most: just the common one) are one job; the
-  // same name in several works is sent once.
+  // Works in the same folder sharing a glossary (most: just the common one)
+  // are one job — a folder at a time, each done on its own; the same name in
+  // several works is sent once.
   translateNamesOf(ids: number[], onlyMissing = true, foldersOnly = false): { ids: number[]; done: Promise<{ names: number; failed: string[] }> } {
-    const groups = new Map<string, number[]>()
+    const groups = new Map<string, { folder: string; works: number[] }>()
     for (const id of ids) {
-      const k = JSON.stringify(this.glossary(id))
-      groups.set(k, [...(groups.get(k) ?? []), id])
+      const folder = dirname(workDir(this.workRow(id).path))
+      const k = `${folder}|${JSON.stringify(this.glossary(id))}`
+      groups.set(k, { folder, works: [...(groups.get(k)?.works ?? []), id] })
     }
     const tr = this.translator()
-    const jobs = [...groups.values()].map((works) => ({
+    const jobs = [...groups.values()].map(({ folder, works }) => ({
       works,
-      job: this.queue.add(works.length === 1 ? `이름 번역 · ${this.workRow(works[0]).title}` : `이름 번역 · 작품 ${works.length}개`, async (ctx) => {
-        const label = works.length === 1 ? `이름 번역 · ${this.workRow(works[0]).title}` : `이름 번역 · 작품 ${works.length}개`
+      folder,
+      job: this.queue.add(works.length === 1 ? `이름 번역 · ${this.workRow(works[0]).title}` : `이름 번역 · ${basename(folder)} · 작품 ${works.length}개`, async (ctx) => {
+        const label = works.length === 1 ? `이름 번역 · ${this.workRow(works[0]).title}` : `이름 번역 · ${basename(folder)} · 작품 ${works.length}개`
         const have = onlyMissing ? namesMap(this.db) : null
         const items: { path: string; name: string }[] = []
         for (const [i, id] of works.entries()) {
@@ -475,14 +555,15 @@ export class EnvCore {
           for (const x of await tools.nameItemsOf(this.workRow(id), foldersOnly)) if (!have?.has(x.path)) items.push(x)
         }
         let last = { d: 0, t: 0 }
+                ctx.report(0, 0, `이름 번역 · 이름 ${items.length.toLocaleString()}개 보내는 중`)
         return translateNames(
           this.db,
           items,
           tr,
           this.glossary(works[0]),
           ctx.signal,
-          (d, t) => ((last = { d, t }), ctx.report(d, t, label)),
-          (s) => ctx.report(last.d, last.t, s ? `${label} · 사용 한도 대기 ${s}초` : label)
+          (d, t) => ((last = { d, t }), ctx.report(d, t, `이름 번역 ${count(d, t)}`)),
+          (s) => ctx.report(last.d, last.t, s ? `이름 번역 · 사용 한도 대기 ${s}초` : `이름 번역 ${count(last.d, last.t)}`)
         ).finally(() => this.keepRecords(works))
       })
     }))
@@ -496,7 +577,7 @@ export class EnvCore {
         if (r.status === 'fulfilled') names += r.value
         else if (!(r.reason instanceof CancelledError)) {
           const w = jobs[i].works
-          failed.push(`${w.length === 1 ? this.workRow(w[0]).title : `작품 ${w.length}개`}: ${String((r.reason as Error)?.message ?? r.reason)}`)
+          failed.push(`${w.length === 1 ? this.workRow(w[0]).title : `${basename(jobs[i].folder)} · 작품 ${w.length}개`}: ${String((r.reason as Error)?.message ?? r.reason)}`)
         }
       })
       return { names, failed }
@@ -532,7 +613,7 @@ export class EnvCore {
       | { id: number; path: string; title: string; code: string | null; dl_title: string | null }
       | undefined
     if (!w) throw new Error('작품을 찾지 못했습니다')
-    return { id: w.id, path: w.path, title: library.titleToTranslate(w) }
+    return { id: w.id, path: w.path, title: library.titleToTranslate(w, this.settings()) }
   }
 
   // ---- 대본 기반 자막 (Phase 6) ----

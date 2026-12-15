@@ -108,6 +108,7 @@ export function createApi(ipcRenderer: IpcRenderer): Api {
     testTranslator: () => invoke(IPC.testTranslator),
     translateNames: (id) => invoke(IPC.translateNames, id),
     translateNamesOf: (ids, only, folders) => invoke(IPC.translateNamesOf, ids, only, folders),
+    translateDlsiteTitle: (id) => invoke(IPC.translateDlsiteTitle, id),
     nameStatus: (ids, folders) => invoke(IPC.nameStatus, ids, folders),
     setCoverPref: (ids, pref) => invoke(IPC.setCoverPref, ids, pref),
     coverChoices: (id) => invoke(IPC.coverChoices, id),
