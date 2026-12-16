@@ -2,13 +2,13 @@
 // chunk, each result cached so a stopped job resumes where it was) → clean →
 // "<name>.ja.vtt"; then translate those lines → "<name>.ko.vtt". Existing
 // subtitles are kept unless the user asks to redo them.
-import { promises as fsp } from 'fs'
 import type { AutoSubOptions, AutoSubResult, Cue, SubLang, SubtitleText, TrackGroup, TrackVersion, WorkDetail } from '../shared/types'
 import type { Db } from './db'
 import type { AsrEngine } from './asr/engines'
 import type { AsrSegment } from './asr/clean'
 import { cleanSegments, toCues } from './asr/clean'
 import { chunkAudio, detectSpeech, planChunks, toTrackTime } from './asr/vad'
+import { statByHandle } from './library/probe'
 import type { GlossaryEntry, LineStream, Translator } from './translate'
 import { TranslateStop, translateStream } from './translate'
 import type { JobContext } from './queue'
@@ -210,7 +210,7 @@ export async function transcribeSegments(
   words = false
 ): Promise<AsrSegment[]> {
   const asr = deps.asr!
-  const st = await fsp.stat(v.path)
+  const st = await statByHandle(v.path)
   const fileKey = `${v.path}|${st.size}|${Math.round(st.mtimeMs)}`
   const pcm = await deps.decode(v.path, ctx.signal)
   const chunks = planChunks(detectSpeech(pcm), deps.maxChunkS)

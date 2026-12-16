@@ -12,6 +12,7 @@ import {
   FolderOpenIcon,
   GraphicEqIcon,
   HistoryIcon,
+  HomeIcon,
   KeyboardArrowLeftIcon,
   KeyboardArrowRightIcon,
   LibraryMusicIcon,
@@ -186,6 +187,10 @@ export default function WorkPage(): JSX.Element | null {
         <div className="flat-group">
           <button className="mini icon" title="뒤로 (Alt+←, 마우스 뒤로 버튼)" onClick={() => void useStore.getState().navBack()}>
             <KeyboardArrowLeftIcon />
+          </button>
+          {/* straight out to the library, past every screen on the way back */}
+          <button className="mini icon" title="라이브러리 (Ctrl+1)" onClick={() => useStore.getState().setView('library')}>
+            <HomeIcon />
           </button>
         </div>
         <div className="flat-group">

@@ -219,6 +219,14 @@ export const MIGRATIONS: string[] = [
   // the favorites folder (unhearting moves it back; NULL = not moved)
   `
   ALTER TABLE works ADD COLUMN home_path TEXT;
+  `,
+  // v20: 스캔 점검 — audio the user pointed a work to by hand (folders / files
+  // in a library folder: {dirs, files}), "정상 작품" (short on purpose, left
+  // out of the check), and when the check last read the work again
+  `
+  ALTER TABLE works ADD COLUMN extra_json TEXT;
+  ALTER TABLE works ADD COLUMN scan_ok INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE works ADD COLUMN rechecked_at INTEGER;
   `
 ]
 

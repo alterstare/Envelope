@@ -35,6 +35,7 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: 'dark',
   autoUpdate: true,
   pageSize: 50,
+  scanCheckMinutes: 5,
   asrEngine: 'local',
   groqApiKey: '',
   localModel: 'large-v3-turbo-q5_0',

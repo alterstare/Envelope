@@ -14,7 +14,7 @@ import type { Db } from './db'
 import { loadSettings, saveSettings } from './settings'
 import { CancelledError, JobQueue } from './queue'
 import { ActionLog } from './actionLog'
-import { findWorks, mediaFiles, scanWork, splitByTrackCode, workTitle } from './library/scan'
+import { AUDIO_EXTS, VIDEO_EXTS, findWorks, mediaFiles, readDir, scanWork, splitByTrackCode, workTitle } from './library/scan'
 import { splitCode, workDir } from '../shared/split'
 import * as library from './library'
 import type { ProgressUpdate } from './library'
@@ -30,7 +30,7 @@ import { autoSubWork } from './autosub'
 import { namesMap, needsTranslation, translateNames } from './names/translate'
 import { findScripts, previewScript, scriptFromFile, scriptSubWork } from './script'
 import { scriptContentLang } from './script/read'
-import type { NameStatus, ScriptPreview, ScriptSource, ScriptSubOptions, WorkContent } from '../shared/types'
+import type { NameStatus, ScanSuspect, ScriptPreview, ScriptSource, ScriptSubOptions, WorkContent, WorkExtra } from '../shared/types'
 import { existsSync } from 'fs'
 import { isInside } from './media'
 import { libraryRoots } from '../shared/roots'
@@ -116,6 +116,7 @@ export class EnvCore {
       for (const d of [dataDir, this.paths.modelsDir, this.paths.enginesDir, this.paths.backupsDir, this.paths.thumbsDir, this.paths.coversDir]) mkdirSync(d, { recursive: true })
     }
     this.db = openDb(this.paths.dbPath)
+    library.tidySavedTitles(this.db)
     this.log = new ActionLog(this.db)
     tools.registerCoverUndo(this.log)
     tools.registerRenameUndo(this.log, (pairs) => this.relocate(pairs))
@@ -248,6 +249,10 @@ export class EnvCore {
           for (const dir of await findWorks(root)) if (!inner || !(isInside(dir, inner) || isInside(inner, dir))) all.push({ root, dir })
           if (inner && isInside(inner, root) && existsSync(inner)) for (const dir of await findWorks(inner)) all.push({ root, dir })
         }
+        // folders a work was pointed to by hand (스캔 점검) are part of that
+        // work, not works of their own
+        const claimed = library.claimedDirs(this.db)
+        for (let i = all.length - 1; i >= 0; i--) if (claimed.some((c) => isInside(all[i].dir, c))) all.splice(i, 1)
         for (let i = 0; i < all.length; i++) {
           if (ctx.signal.aborted) throw new Error('cancelled')
           const { root, dir } = all[i]
@@ -260,7 +265,7 @@ export class EnvCore {
                 continue
               }
             }
-            const scanned = await scanWork(dir, library.knownProbes(this.db, dir))
+            const scanned = await scanWork(dir, library.knownProbes(this.db, dir), library.workExtra(this.db, dir))
             // a folder of single-file works → one work per code in the file names
             for (const w of splitByTrackCode(scanned) ?? [scanned]) {
               const known = this.db.prepare('SELECT 1 FROM works WHERE path = ?').get(w.path)
@@ -313,7 +318,8 @@ export class EnvCore {
   // After a 파일 정리 run: only the works it touched are read again (a whole
   // library scan on a NAS takes minutes). A work whose folder is gone (moved
   // to _중복 작품) leaves the library, as a scan would drop it.
-  rescanWorks(ids: number[]): { id: number; done: Promise<void> } {
+  // fresh (스캔 점검): lengths are read again, not taken from the last scan
+  rescanWorks(ids: number[], fresh = false): { id: number; done: Promise<void> } {
     return this.queue.add(
       '바뀐 작품 다시 읽기',
       async (ctx) => {
@@ -331,7 +337,7 @@ export class EnvCore {
             continue
           }
           try {
-            library.saveWork(this.db, w.root, await scanWork(w.path, library.knownProbes(this.db, w.path)))
+            library.saveWork(this.db, w.root, await scanWork(w.path, fresh ? new Map() : library.knownProbes(this.db, w.path), library.workExtra(this.db, w.path)))
             await originals.recordWork(this.db, w.id).catch(() => false)
             await this.scanContent(w.id).catch(() => undefined)
           } catch {
@@ -342,6 +348,79 @@ export class EnvCore {
       },
       { background: true }
     )
+  }
+
+  // ---- 스캔 점검 ----
+
+  // Works that may have been scanned wrong (library.scanSuspects); a work
+  // without tracks also gets the archives in its folder counted (audio still
+  // packed in a zip).
+  async scanCheck(): Promise<ScanSuspect[]> {
+    const list = library.scanSuspects(this.db, Math.max(1, this.settings().scanCheckMinutes ?? 5))
+    for (const w of list) if (!w.tracks && !splitCode(w.path)) w.archives = await countArchives(w.path)
+    return list
+  }
+
+  // Audio pointed to by hand: folders / files in a library folder (never
+  // the library folder itself or a folder holding this work). A folder the
+  // scanner took as works of its own (e.g. "RJ… (2)") joins this work — those
+  // works leave the library, and scans skip the folder from then on. Files
+  // must be of a kind the player plays and not in another work's folder.
+  // The work is read again with them; 지정 해제 brings joined works back.
+  async setWorkExtra(id: number, extra: WorkExtra | null): Promise<ToolResult> {
+    const w = this.db.prepare('SELECT path FROM works WHERE id = ?').get(id) as { path: string } | undefined
+    if (!w) return { ok: false, message: '작품을 찾지 못했습니다', done: 0, failed: [] }
+    const fail = (message: string, p: string): ToolResult => ({ ok: false, message, done: 0, failed: [p] })
+    const joined: number[] = []
+    if (extra) {
+      const roots = libraryRoots(this.settings())
+      const own = workDir(w.path)
+      const others = (this.db.prepare('SELECT id, path FROM works WHERE id != ?').all(id) as { id: number; path: string }[])
+        .map((x) => ({ id: x.id, dir: workDir(x.path) }))
+        .filter((x) => x.dir !== own)
+      for (const p of [...extra.dirs, ...extra.files]) {
+        if (!roots.some((r) => isInside(p, r))) return fail('라이브러리 폴더 안의 폴더 · 파일만 지정할 수 있습니다. 바깥 폴더는 설정 › 라이브러리 폴더에 먼저 추가해 주세요.', p)
+      }
+      for (const d of extra.dirs) {
+        if (roots.some((r) => isInside(r, d))) return fail('라이브러리 폴더 자체는 지정할 수 없습니다', d)
+        if (isInside(own, d)) return fail('이 작품이 들어 있는 폴더는 지정할 수 없습니다', d)
+        const part = others.find((o) => isInside(d, o.dir) && d !== o.dir)
+        if (part) return fail(`다른 작품의 폴더 안입니다: ${basename(part.dir)}`, d)
+        joined.push(...others.filter((o) => isInside(o.dir, d)).map((o) => o.id))
+      }
+      for (const f of extra.files) {
+        const other = others.find((o) => isInside(f, o.dir))
+        if (other) return fail(`다른 작품의 파일입니다: ${basename(other.dir)} — 그 폴더를 지정하면 작품을 합칩니다`, f)
+        const ext = extname(f).toLowerCase()
+        if (!AUDIO_EXTS.has(ext) && !VIDEO_EXTS.has(ext)) return fail(`재생할 수 없는 형식입니다: ${basename(f)}`, f)
+      }
+    }
+    const had = library.workExtra(this.db, w.path)
+    library.setWorkExtra(this.db, id, extra)
+    const del = this.db.prepare('DELETE FROM works WHERE id = ?')
+    this.db.transaction(() => [...new Set(joined)].forEach((x) => del.run(x)))()
+    await this.rescanWorks([id], true).done
+    // folders no longer pointed to come back as works of their own
+    if (had?.dirs.some((d) => !extra?.dirs.includes(d))) await this.runScan(true, true).done.catch(() => undefined)
+    const n = new Set(joined).size
+    return {
+      ok: true,
+      message: extra ? `지정한 음성으로 작품을 다시 읽었습니다${n ? ` · 작품 ${n}개를 이 작품으로 합쳤습니다` : ''}` : '지정을 해제하고 작품을 다시 읽었습니다',
+      done: 1,
+      failed: []
+    }
+  }
+
+  setScanOk(ids: number[], ok: boolean): void {
+    library.setScanOk(this.db, ids, ok)
+  }
+
+  markRechecked(ids: number[]): void {
+    library.markRechecked(this.db, ids)
+  }
+
+  setDurations(list: { id: number; duration: number }[]): void {
+    library.setDurations(this.db, list)
   }
 
   // 언어 분류: the scripts (by language) and the subtitle files next to the
@@ -1102,9 +1181,12 @@ export class EnvCore {
       const old = this.db.prepare('SELECT path, group_key AS gk FROM tracks WHERE work_id = ?').all(w.id) as { path: string; gk: string }[]
       const known = new Map([...library.knownProbes(this.db, w.path)].map(([p, v]) => [map(p), { ...v, path: map(p) }]))
       const path = map(w.path)
+      const ex = library.workExtra(this.db, w.path)
+      const extra = ex && { dirs: ex.dirs.map(map), files: ex.files.map(map) }
       this.db.prepare('UPDATE works SET path = ? WHERE id = ?').run(path, w.id)
+      library.setWorkExtra(this.db, w.id, extra)
       try {
-        library.saveWork(this.db, w.root, await scanWork(path, known))
+        library.saveWork(this.db, w.root, await scanWork(path, known, extra))
       } catch {
         continue // gone or unreadable: the next scan sorts it out
       }
@@ -1297,4 +1379,15 @@ async function moveDir(from: string, to: string): Promise<void> {
     await fsp.cp(from, to, { recursive: true, errorOnExist: true })
     await fsp.rm(from, { recursive: true, force: true })
   }
+}
+
+// zip / rar / 7z files in a work folder (a few levels down)
+async function countArchives(dir: string, depth = 0): Promise<number> {
+  if (depth > 4) return 0
+  let n = 0
+  for (const e of await readDir(dir)) {
+    if (e.isDirectory()) n += await countArchives(join(dir, e.name), depth + 1)
+    else if (/\.(zip|rar|7z)$/i.test(e.name)) n++
+  }
+  return n
 }

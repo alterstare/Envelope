@@ -11,11 +11,11 @@ import { useEffect, useMemo, useState } from 'react'
 import type { JSX, ReactNode } from 'react'
 import { useStore } from '../store'
 import type { ToolTab, ToolsMode } from '../store'
-import type { CoverItem, CoverSaveItem, DupGroup, HistoryEntry, SetAsideItem, NameStatus, ProgressEvent, RenameItem, ScriptSource, SubExportItem, ToolResult, WavItem, WorkSummary } from '../../../shared/types'
+import type { CoverItem, CoverSaveItem, DupGroup, HistoryEntry, SetAsideItem, NameStatus, ProgressEvent, RenameItem, ScanSuspect, ScriptSource, SubExportItem, ToolResult, WavItem, WorkSummary } from '../../../shared/types'
 import { workDir } from '../../../shared/split'
 import { clock } from '../format'
-import { KeyboardArrowLeftIcon, AudioFileIcon, CancelIcon, CloseIcon, CloudDownloadIcon, ContentCopyIcon, DriveFileRenameOutlineIcon, EditIcon, FileOpenIcon, FolderOpenIcon, ImageIcon, LibraryMusicIcon, PauseIcon, PlayArrowIcon, ScheduleIcon, SearchIcon, SubtitlesIcon, UndoIcon, ArrowForwardIcon } from './icons'
-import { Confirm, Dropdown, Toggle } from './ui'
+import { KeyboardArrowLeftIcon, AudioFileIcon, CancelIcon, CloseIcon, CloudDownloadIcon, ContentCopyIcon, DriveFileRenameOutlineIcon, EditIcon, FileOpenIcon, FolderOpenIcon, ImageIcon, LibraryMusicIcon, ManageSearchIcon, RefreshIcon, PauseIcon, PlayArrowIcon, ScheduleIcon, SearchIcon, SubtitlesIcon, UndoIcon, ArrowForwardIcon } from './icons'
+import { Confirm, Dropdown, Stepper, Toggle } from './ui'
 
 type Item = CoverItem | WavItem | RenameItem | CoverSaveItem | SubExportItem
 const TABS: [ToolTab, string, typeof ImageIcon][] = [
@@ -25,6 +25,7 @@ const TABS: [ToolTab, string, typeof ImageIcon][] = [
   ['cover', '썸네일', ImageIcon],
   ['wav', '용량 최적화', AudioFileIcon],
   ['dups', '중복 작품', ContentCopyIcon],
+  ['check', '스캔 점검', ManageSearchIcon],
   ['jobs', '작업', ScheduleIcon]
 ]
 // what each tab does in each mode
@@ -36,6 +37,8 @@ const ABOUT: Record<ToolsMode, Record<ToolTab, string>> = {
     cover: '프로그램에서 보여 줄 작품 표지를 고릅니다. mp3 파일은 바뀌지 않습니다.',
     wav: '용량 최적화는 파일을 바꾸는 작업이라 폴더 변경에서만 할 수 있습니다.',
     dups: '같은 작품이 여러 폴더에 있는지 찾습니다(같은 작품 코드, 코드가 없으면 같은 제목). 중복이 아닌 묶음은 "중복 아님"으로 목록에서 뺄 수 있습니다. 유지할 작품 / 제거할 작품을 골라 제거할 작품을 옮기는 것은 폴더 변경에서 합니다.',
+    check:
+      '잘못 스캔된 것으로 의심되는 작품을 모읍니다: 트랙이 없거나, 길이를 읽지 못한 트랙이 있거나, 본편 길이가 기준보다 짧은 작품. 다시 스캔하면 작품을 다시 읽고 읽지 못한 길이는 재생기로 직접 잽니다. 그래도 남는 작품은 음성 폴더 · 파일을 직접 지정하거나(프로그램 안에만 기록, 파일은 그대로) 정상 작품으로 표시할 수 있습니다.',
     jobs: '받아쓰기 · 대본 자막 · 번역 · 이름 번역 · 파일 정리 같은 작업의 진행 상황입니다. 작업마다 취소하거나, 모두 중지(재개하면 멈춘 곳부터 이어서) · 모두 취소할 수 있습니다.'
   },
   folder: {
@@ -47,6 +50,8 @@ const ABOUT: Record<ToolsMode, Record<ToolTab, string>> = {
       '폴더 이미지(트랙 번호가 같은 그림, 없으면 작품 표지)를 mp3 안에 앨범 커버로 넣습니다. 파일 날짜는 그대로이고, 원래 태그를 보관해 되돌릴 수 있습니다.',
     wav: '같은 폴더에서 확장자만 다른 같은 이름의 파일이 대상입니다. mp3와 길이가 같은 wav는 휴지통으로 보내고, wav만 있으면 mp3로 바꾼 뒤 길이를 확인하고 wav를 휴지통으로 보냅니다. 휴지통에서 복원할 수 있습니다.',
     dups: '같은 작품이 여러 폴더에 있으면 묶어서 보여 줍니다(같은 작품 코드, 코드가 없으면 같은 제목). 묶음마다 제거할 작품을 체크하면(추천 작품 말고 모두 미리 체크됨) 그 작품 폴더는 그 라이브러리 폴더 안의 "_중복 작품" 폴더로 옮겨지고 라이브러리에서 빠집니다. 묶음에서 적어도 하나는 유지합니다. 삭제하지 않으며, 되돌릴 수 있습니다.',
+    check:
+      '잘못 스캔된 것으로 의심되는 작품을 모읍니다: 트랙이 없거나, 길이를 읽지 못한 트랙이 있거나, 본편 길이가 기준보다 짧은 작품. 다시 스캔하면 작품을 다시 읽고 읽지 못한 길이는 재생기로 직접 잽니다. 그래도 남는 작품은 음성 폴더 · 파일을 직접 지정하거나(프로그램 안에만 기록, 파일은 그대로) 정상 작품으로 표시할 수 있습니다.',
     jobs: '받아쓰기 · 대본 자막 · 번역 · 이름 번역 · 파일 정리 같은 작업의 진행 상황입니다. 작업마다 취소하거나, 모두 중지(재개하면 멈춘 곳부터 이어서) · 모두 취소할 수 있습니다.'
   }
 }
@@ -1141,6 +1146,187 @@ function FolderOnly(): JSX.Element {
   )
 }
 
+// 스캔 점검: works that may have been scanned wrong. 다시 스캔 reads them
+// again and measures the lengths the header probe couldn't read with the
+// player (<audio> metadata — flac, m4a, opus, mp4 …). Works still suspect
+// after that can be pointed at their audio by hand (folders / files in a
+// library folder, kept in the program) or marked 정상 (short on purpose).
+function measureLength(path: string): Promise<number | null> {
+  return new Promise((resolve) => {
+    const a = new Audio()
+    let timer = 0
+    const done = (v: number | null): void => {
+      window.clearTimeout(timer)
+      a.onloadedmetadata = a.onerror = null
+      a.removeAttribute('src')
+      a.load()
+      resolve(v)
+    }
+    a.preload = 'metadata'
+    a.muted = true
+    a.onloadedmetadata = () => done(isFinite(a.duration) && a.duration > 0 ? a.duration : null)
+    a.onerror = () => done(null)
+    timer = window.setTimeout(() => done(null), 20000)
+    a.src = window.api.mediaUrl(path)
+  })
+}
+
+function ScanCheckPanel({ scope, tick }: { scope: number[] | null; tick: number }): JSX.Element {
+  const works = useStore((s) => s.works)
+  const minutes = useStore((s) => s.settings?.scanCheckMinutes ?? 5)
+  const showToast = useStore((s) => s.showToast)
+  const [list, setList] = useState<ScanSuspect[] | null>(null)
+  const [busy, setBusy] = useState<string | null>(null)
+  const load = async (): Promise<ScanSuspect[]> => {
+    const l = await window.api.scanCheck()
+    setList(l)
+    return l
+  }
+  useEffect(() => void load(), [tick, works, minutes]) // eslint-disable-line react-hooks/exhaustive-deps
+  const byId = useMemo(() => new Map(works.map((w) => [w.id, w])), [works])
+  const shown = (list ?? []).filter((w) => !scope || scope.includes(w.id))
+  const ref = (w: ScanSuspect): { id: number; title: string; path: string } => ({ id: w.id, title: byId.get(w.id)?.title ?? w.title, path: w.path })
+  const pending = shown.filter((w) => !w.ok && !w.rechecked)
+  const stuck = shown.filter((w) => !w.ok && w.rechecked)
+  const okList = shown.filter((w) => w.ok)
+
+  // the lengths of these works' tracks the probe couldn't read, by the player
+  const measure = async (ids: number[], from: ScanSuspect[]): Promise<void> => {
+    const todo = from.filter((w) => ids.includes(w.id)).flatMap((w) => w.unknown)
+    const got: { id: number; duration: number }[] = []
+    for (let i = 0; i < todo.length; i++) {
+      setBusy(`길이 재는 중 ${i + 1} / ${todo.length}`)
+      const d = await measureLength(todo[i].path)
+      if (d) got.push({ id: todo[i].id, duration: d })
+    }
+    if (got.length) await window.api.setDurations(got)
+  }
+  const recheck = async (ids: number[]): Promise<void> => {
+    if (!ids.length) return
+    try {
+      setBusy(`작품 ${ids.length}개 다시 읽는 중…`)
+      await window.api.recheckWorks(ids)
+      await measure(ids, await window.api.scanCheck())
+      await window.api.markRechecked(ids)
+      const after = await load()
+      const left = after.filter((w) => ids.includes(w.id) && !w.ok).length
+      showToast({ ok: true, message: `작품 ${ids.length}개 중 ${ids.length - left}개를 바로잡았습니다${left ? ` · ${left}개는 직접 지정이 필요합니다` : ''}` })
+      await useStore.getState().loadWorks()
+    } finally {
+      setBusy(null)
+    }
+  }
+  const setExtra = async (w: ScanSuspect, extra: ScanSuspect['extra']): Promise<void> => {
+    try {
+      setBusy('작품 다시 읽는 중…')
+      const r = await window.api.setWorkExtra(w.id, extra)
+      if (r.ok) await measure([w.id], await window.api.scanCheck())
+      showToast({ ok: r.ok, message: r.message })
+      await load()
+      await useStore.getState().loadWorks()
+    } finally {
+      setBusy(null)
+    }
+  }
+  // folders / files picked for a work (added to what was picked before)
+  const pick = async (w: ScanSuspect, kind: 'dir' | 'files'): Promise<void> => {
+    const paths = await window.api.pickExtra(w.id, kind)
+    if (!paths.length) return
+    const old = w.extra ?? { dirs: [], files: [] }
+    await setExtra(w, kind === 'dir' ? { ...old, dirs: [...new Set([...old.dirs, ...paths])] } : { ...old, files: [...new Set([...old.files, ...paths])] })
+  }
+  const setOk = async (ids: number[], ok: boolean): Promise<void> => {
+    await window.api.setScanOk(ids, ok)
+    await load()
+  }
+
+  const why = (w: ScanSuspect): ReactNode => (
+    <>
+      {!w.tracks && <Tag kind="bad">트랙 없음</Tag>}
+      {w.archives > 0 && <Tag kind="warn">압축 파일 {w.archives}개</Tag>}
+      {w.unknown.length > 0 && <Tag kind="warn">길이 모름 {w.unknown.length}개</Tag>}
+      {w.tracks > 0 && !w.unknown.length && <Tag kind="warn">총 {clock(w.duration)}</Tag>}
+      {w.extra && <Tag kind="ok">직접 지정함</Tag>}
+    </>
+  )
+  if (!list) return <p className="hint tools-empty">확인하는 중…</p>
+  return (
+    <section className="app-panel">
+      <div className="tools-summary">
+        <span>
+          의심 작품 {pending.length + stuck.length}개{stuck.length ? ` · 다시 스캔해도 못 잡은 작품 ${stuck.length}개` : ''}
+        </span>
+        <span className="grow" />
+        <div className="flat-group">
+          <button className="mini" disabled={!!busy || !pending.length} onClick={() => void recheck(pending.map((w) => w.id))}>
+            <RefreshIcon /> 의심 작품 다시 스캔
+          </button>
+          {stuck.length > 0 && (
+            <button className="mini" disabled={!!busy} onClick={() => void recheck(stuck.map((w) => w.id))}>
+              못 잡은 작품도 다시 스캔
+            </button>
+          )}
+        </div>
+      </div>
+      {busy && <p className="hint">{busy}</p>}
+      {!pending.length && !stuck.length && <p className="hint tools-empty">의심 작품이 없습니다.</p>}
+      <WorkBlock title="의심 작품" count={pending.length}>
+        {pending.map((w) => (
+          <WorkLine key={w.id} w={ref(w)} side={why(w)} />
+        ))}
+      </WorkBlock>
+      <WorkBlock title="다시 스캔해도 못 잡은 작품" count={stuck.length}>
+        {stuck.map((w) => (
+          <WorkLine
+            key={w.id}
+            w={ref(w)}
+            side={
+              <>
+                {why(w)}
+                <div className="flat-group">
+                  <button className="mini" disabled={!!busy} title="이 작품의 음성이 든 폴더를 지정합니다(라이브러리 폴더 안 — 따로 잡힌 작품의 폴더면 이 작품으로 합칩니다)" onClick={() => void pick(w, 'dir')}>
+                    폴더 지정
+                  </button>
+                  <button className="mini" disabled={!!busy} title="이 작품의 음성 파일을 지정합니다(라이브러리 폴더 안)" onClick={() => void pick(w, 'files')}>
+                    파일 지정
+                  </button>
+                  {w.extra && (
+                    <button className="mini" disabled={!!busy} onClick={() => void setExtra(w, null)}>
+                      지정 해제
+                    </button>
+                  )}
+                  <button className="mini" disabled={!!busy} title="원래 짧은 작품 등 — 점검에서 뺍니다" onClick={() => void setOk([w.id], true)}>
+                    정상 작품
+                  </button>
+                </div>
+              </>
+            }
+          />
+        ))}
+      </WorkBlock>
+      <WorkBlock title="정상 작품으로 표시한 작품" count={okList.length}>
+        {okList.map((w) => (
+          <WorkLine
+            key={w.id}
+            w={ref(w)}
+            off
+            side={
+              <>
+                {why(w)}
+                <div className="flat-group">
+                  <button className="mini" onClick={() => void setOk([w.id], false)}>
+                    표시 해제
+                  </button>
+                </div>
+              </>
+            }
+          />
+        ))}
+      </WorkBlock>
+    </section>
+  )
+}
+
 // per tab: what a work's count means, and why a work isn't in the list
 const COUNT_VERB: Partial<Record<ToolTab, string>> = {}
 const NOTHING: Record<ToolTab, string> = {
@@ -1150,6 +1336,7 @@ const NOTHING: Record<ToolTab, string> = {
   cover: '넣을 mp3 없음',
   wav: '최적화할 파일 없음',
   dups: '',
+  check: '',
   jobs: ''
 }
 
@@ -1204,7 +1391,7 @@ export default function ToolsView(): JSX.Element {
   // this tab's check: the whole scope, or (after a run) only the works it
   // touched, put back in their place in the list
   const plan = async (ids?: number[]): Promise<void> => {
-    if (tab === 'jobs' || tab === 'dups' || mode !== 'folder') return
+    if (tab === 'jobs' || tab === 'dups' || tab === 'check' || mode !== 'folder') return
     const key = planKey
     const target = ids ?? scope
     setBusy('plan')
@@ -1240,7 +1427,7 @@ export default function ToolsView(): JSX.Element {
     } finally {
       setBusy(null)
     }
-    if (mode === 'folder' && tab !== 'dups') await plan()
+    if (mode === 'folder' && tab !== 'dups' && tab !== 'check') await plan()
     else setTick((t) => t + 1)
   }
 
@@ -1397,6 +1584,13 @@ export default function ToolsView(): JSX.Element {
                 ))}
               </div>
             )}
+            {tab === 'check' && (
+              <div className="check-min" title="본편 길이가 이보다 짧은 작품을 의심 작품으로">
+                <span className="hint">기준</span>
+                <Stepper value={settings?.scanCheckMinutes ?? 5} min={1} max={120} onChange={(v) => void save({ scanCheckMinutes: v })} />
+                <span className="hint">분 미만</span>
+              </div>
+            )}
             {mode === 'folder' && tab === 'cover' && (
               <>
                 <div className="flat-group">
@@ -1440,7 +1634,8 @@ export default function ToolsView(): JSX.Element {
       {mode === 'app' && tab === 'cover' && <CoverApp scope={scope} />}
       {mode === 'app' && tab === 'wav' && <FolderOnly />}
       {tab === 'dups' && <DupsPanel scope={scope} mode={mode} tick={tick} onDone={reloadHistory} />}
-      {mode === 'folder' && tab !== 'jobs' && tab !== 'dups' && !items && busy !== 'plan' && busy !== 'scan' && (
+      {tab === 'check' && <ScanCheckPanel scope={scope} tick={tick} />}
+      {mode === 'folder' && tab !== 'jobs' && tab !== 'dups' && tab !== 'check' && !items && busy !== 'plan' && busy !== 'scan' && (
         <p className="hint tools-empty">라이브러리 스캔을 누르면 바꿀 것을 작품별로 보여 줍니다. 아무것도 바뀌지 않습니다.</p>
       )}
       {mode === 'folder' && items && (

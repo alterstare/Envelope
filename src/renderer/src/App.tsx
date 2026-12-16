@@ -4,6 +4,7 @@ import type { EnvStatus } from '../../shared/ipc'
 import type { ProgressEvent } from '../../shared/types'
 import { embedded, followHostTheme, hosted, onHostMessage, postJob, remote } from './embed'
 import { followRemote, serveRemote } from './remote'
+import { watchPointer } from './touch'
 import { useStore } from './store'
 import type { View } from './store'
 import { media, next, prev, setRate, setVolume, skip, toggle } from './player'
@@ -30,6 +31,7 @@ import { arrowText } from './arrowText'
 // while that one has it open, show who and offer a retry.
 export default function App(): JSX.Element | null {
   const [st, setSt] = useState<EnvStatus | null>(null)
+  useEffect(watchPointer, [])
   useEffect(() => {
     void window.api.status().then(setSt)
   }, [])

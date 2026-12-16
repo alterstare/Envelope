@@ -1,4 +1,4 @@
-import type { AppInfo, CoverChoices, CoverItem, Cue, DupGroup, Group, SetAsideItem, HistoryEntry, ProgressEvent, RenameItem, SePref, Settings, SubLang, SubtitleText, ToolResult, UndoResult, WavItem, WorkDetail, WorkSummary, AutoSubOptions, EngineStatus, GlossaryEntry, ScriptPreview, ScriptSource, ScriptSubOptions, WhisperModelId, NameStatus, SubExportItem, CoverSaveItem } from './types'
+import type { AppInfo, CoverChoices, CoverItem, Cue, DupGroup, Group, SetAsideItem, HistoryEntry, ProgressEvent, RenameItem, SePref, Settings, SubLang, SubtitleText, ToolResult, UndoResult, WavItem, WorkDetail, WorkSummary, AutoSubOptions, EngineStatus, GlossaryEntry, ScriptPreview, ScriptSource, ScriptSubOptions, WhisperModelId, NameStatus, SubExportItem, CoverSaveItem, ScanSuspect, WorkExtra } from './types'
 
 export const IPC = {
   appInfo: 'env:app:info',
@@ -52,6 +52,13 @@ export const IPC = {
   notDuplicate: 'env:dups:notDup',
   planSetAside: 'env:dups:planSetAside',
   runSetAside: 'env:dups:runSetAside',
+  scanCheck: 'env:check:list',
+  recheckWorks: 'env:check:recheck',
+  setDurations: 'env:check:durations',
+  markRechecked: 'env:check:rechecked',
+  setScanOk: 'env:check:ok',
+  pickExtra: 'env:check:pick',
+  setWorkExtra: 'env:check:extra',
   fetchDlsite: 'env:dlsite:fetch',
   libraryChanged: 'env:library:changed',
   showInFolder: 'env:file:show',
@@ -212,6 +219,15 @@ export interface Api {
   notDuplicate: (key: string, ids: number[], label: string) => Promise<void>
   planSetAside: (ids: number[]) => Promise<SetAsideItem[]>
   runSetAside: (items: SetAsideItem[]) => Promise<ToolResult>
+  // 스캔 점검: works that may have been scanned wrong, read again, lengths
+  // the player measured, 정상 작품, audio pointed to by hand
+  scanCheck: () => Promise<ScanSuspect[]>
+  recheckWorks: (ids: number[]) => Promise<void>
+  setDurations: (list: { id: number; duration: number }[]) => Promise<void>
+  markRechecked: (ids: number[]) => Promise<void>
+  setScanOk: (ids: number[], ok: boolean) => Promise<void>
+  pickExtra: (workId: number, kind: 'dir' | 'files') => Promise<string[]> // [] = cancelled
+  setWorkExtra: (workId: number, extra: WorkExtra | null) => Promise<ToolResult>
   // 작품 정보 from DLsite by work code (ids null = works not asked yet)
   fetchDlsite: (ids: number[] | null) => Promise<JobSummary>
   onLibraryChanged: (cb: () => void) => () => void

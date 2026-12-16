@@ -2,10 +2,13 @@
 // wav: fmt + data chunks), so scanning a big library stays fast. Other formats
 // return nulls; the player fills in the duration on first play.
 import { promises as fs } from 'fs'
+import type { Stats } from 'fs'
 
 export interface Probe {
   duration: number | null // seconds
   bitrate: number | null // kbps
+  size?: number // the file's own size (asked through the open file)
+  mtime?: number
 }
 
 const NONE: Probe = { duration: null, bitrate: null }
@@ -24,13 +27,29 @@ async function readAt(path: string, pos: number, len: number): Promise<Buffer> {
 // `ext` overrides the file's own (e.g. checking "x.mp3.part").
 export async function probe(path: string, size: number, ext?: string): Promise<Probe> {
   ext = (ext ?? path.slice(path.lastIndexOf('.') + 1)).replace(/^\./, '').toLowerCase()
+  if (ext !== 'mp3' && ext !== 'wav') return NONE
   try {
-    if (ext === 'mp3') return await probeMp3(path, size)
-    if (ext === 'wav') return parseWav(await readAt(path, 0, 64 * 1024), size)
+    // A stat by path can be another entry's on some NAS shares (ASUSTOR: the
+    // folder's, or a file's next to it — a wav once got its .srt's size and
+    // came out 0.02 s long): the size comes from the open file.
+    const st = await statByHandle(path)
+    size = st.size
+    const p = ext === 'mp3' ? await probeMp3(path, size) : parseWav(await readAt(path, 0, 64 * 1024), size)
+    return p.duration !== null && p.duration > 0 ? { ...p, size, mtime: Math.floor(st.mtimeMs) } : NONE
   } catch {
     // unreadable / truncated → unknown
   }
   return NONE
+}
+
+// Size / dates asked through the open file (never another entry's).
+export async function statByHandle(path: string): Promise<Stats> {
+  const fh = await fs.open(path, 'r')
+  try {
+    return await fh.stat()
+  } finally {
+    await fh.close()
+  }
 }
 
 // ---- wav ----

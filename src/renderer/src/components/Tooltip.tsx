@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { JSX } from 'react'
 import { createPortal } from 'react-dom'
 import { arrowText } from '../arrowText'
+import { isTouch } from '../touch'
 
 // Global themed tooltip, the same as Halftone's. Replaces the browser's white
 // native tooltip: on hover of any element with a `title`, we stash+strip the
@@ -51,7 +52,8 @@ export default function Tooltip(): JSX.Element | null {
     }
 
     const over = (e: MouseEvent): void => {
-      if (window.innerHeight < LOW) return
+      // a finger's tap sends mouseover too: no tooltip under a finger
+      if (window.innerHeight < LOW || isTouch()) return
       const el = (e.target as HTMLElement)?.closest?.('[title]') as HTMLElement | null
       if (!el || el === cur) return
       const text = el.getAttribute('title')

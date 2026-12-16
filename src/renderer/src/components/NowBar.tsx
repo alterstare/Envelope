@@ -22,6 +22,7 @@ import {
 } from './icons'
 import { Cover, FavButton, GroupButton, useNarrow, usePopover } from './ui'
 import { BookmarkButton, SeekMarks } from './Bookmarks'
+import { isTouch } from '../touch'
 import { SubsToggle, ResumeToggle } from './NowView'
 
 export function SeekBar(): JSX.Element {
@@ -230,11 +231,26 @@ export function SleepMenu(): JSX.Element {
 
 export function Volume(): JSX.Element {
   const vol = useStore((s) => s.settings?.volume ?? 1)
+  // a finger can't hover: its first tap opens the pop-up bar (a second one
+  // mutes), a tap anywhere else closes it
+  const [open, setOpen] = useState(false)
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return undefined
+    const out = (e: PointerEvent): void => void (!box.current?.contains(e.target as Node) && setOpen(false))
+    window.addEventListener('pointerdown', out, true)
+    return () => window.removeEventListener('pointerdown', out, true)
+  }, [open])
+  const click = (): void => {
+    const pop = box.current?.querySelector('.vol-pop')
+    if (isTouch() && !open && pop && getComputedStyle(pop).position === 'absolute') return setOpen(true)
+    setVolume(vol > 0 ? 0 : 1)
+  }
   return (
     // where the bar has no room for the slider beside the button, it opens
     // upward as a vertical bar while the pointer is over the button (CSS)
-    <div className="volume">
-      <button className="mini icon tb" title="음소거" onClick={() => setVolume(vol > 0 ? 0 : 1)}>
+    <div ref={box} className={`volume ${open ? 'open' : ''}`}>
+      <button className="mini icon tb" title="음소거" onClick={click}>
         {vol > 0 ? <VolumeUpIcon /> : <VolumeOffIcon />}
       </button>
       <div className="vol-pop">

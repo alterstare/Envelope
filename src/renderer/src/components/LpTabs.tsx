@@ -10,6 +10,7 @@ import { AlbumIcon, CloseFullscreenIcon, CloseIcon, CloseSmallIcon, OpenInFullIc
 import { hosted, remote, requestHost } from '../embed'
 import { useNarrow } from './ui'
 import { enterMini } from '../miniMode'
+import { longPressDrag } from '../touch'
 
 async function openLp(id: number): Promise<void> {
   const st = useStore.getState()
@@ -47,6 +48,18 @@ function Lp({ id, n }: { id: number; n: number }): JSX.Element | null {
       onClick={() => void openLp(id)}
       onAuxClick={(e) => e.button === 1 && st().closeTab(id)}
       onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+      // a finger: hold, then drag up / down to move the record
+      data-tab={id}
+      onPointerDown={longPressDrag(
+        () => setDrag(true),
+        () => undefined,
+        (under) => {
+          setDrag(false)
+          const to = Number((under?.closest('.lp') as HTMLElement | null)?.dataset.tab)
+          if (to && to !== id) st().moveTab(id, st().tabs.indexOf(to))
+        }
+      )}
+      onContextMenu={(e) => e.preventDefault()}
     >
       {/* .lp-disc slides; .lp-vinyl only turns (kept apart so it can't orbit) */}
       <div className="lp-disc">

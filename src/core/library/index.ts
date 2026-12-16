@@ -15,8 +15,9 @@ import type {
   TrackVersion,
   WorkDetail,
   WorkLang,
-  WorkSummary, SubLang, WorkContent, WorkAge } from '../../shared/types'
+  WorkSummary, SubLang, WorkContent, WorkAge, WorkExtra, ScanSuspect } from '../../shared/types'
 import type { KnownProbes, ScannedWork } from './scan'
+import { tidyTitle } from './scan'
 import { naturalCompare } from '../names/normalize'
 import { SPLIT_MARK } from '../../shared/split'
 
@@ -40,11 +41,17 @@ export function knownProbes(db: Db, workPath: string): KnownProbes {
 // when their tracks are exactly these files — else null (rescan it).
 export function unchangedWorks(db: Db, dir: string, files: string[]): string[] | null {
   const works = db
-    .prepare('SELECT id, path FROM works WHERE path = ? OR substr(path, 1, ?) = ?')
-    .all(dir, dir.length + 1, dir + SPLIT_MARK) as { id: number; path: string }[]
-  if (!works.length) return null
-  const tracks = db.prepare(`SELECT path FROM tracks WHERE work_id IN (${works.map(() => '?').join(',')})`).all(...works.map((w) => w.id)) as { path: string }[]
+    .prepare('SELECT id, path, extra_json FROM works WHERE path = ? OR substr(path, 1, ?) = ?')
+    .all(dir, dir.length + 1, dir + SPLIT_MARK) as { id: number; path: string; extra_json: string | null }[]
+  // audio pointed to by hand (스캔 점검) is outside this listing: read again
+  if (!works.length || works.some((w) => w.extra_json)) return null
+  const tracks = db
+    .prepare(`SELECT path, size, duration FROM tracks WHERE work_id IN (${works.map(() => '?').join(',')})`)
+    .all(...works.map((w) => w.id)) as { path: string; size: number; duration: number | null }[]
   if (tracks.length !== files.length) return null
+  // Size 0 / a negative length = read through a NAS stat gone wrong (before
+  // scan.ts fileStat): read the work again.
+  if (tracks.some((t) => t.size <= 0 || (t.duration !== null && t.duration <= 0))) return null
   const have = new Set(tracks.map((t) => t.path))
   return files.every((f) => have.has(f)) ? works.map((w) => w.path) : null
 }
@@ -571,7 +578,7 @@ export function saveProgress(db: Db, p: ProgressUpdate, now = Date.now()): void 
     ).run(p.workId, p.groupKey, p.position, p.duration ?? null, now)
     db.prepare('UPDATE works SET last_played_at = ?, last_group = ? WHERE id = ?').run(now, p.groupKey, p.workId)
     if (p.trackId !== undefined && p.duration)
-      db.prepare('UPDATE tracks SET duration = ? WHERE id = ? AND duration IS NULL').run(p.duration, p.trackId)
+      db.prepare('UPDATE tracks SET duration = ? WHERE id = ? AND (duration IS NULL OR duration <= 0)').run(p.duration, p.trackId)
   })()
 }
 
@@ -837,4 +844,112 @@ export function mobileWorkRows(db: Db, s: Settings, root: string): MobileWorkRow
       subs: JSON.parse(t.subs_json) as SubFile[]
     }))
   }))
+}
+
+// ---- 스캔 점검 ----
+
+// Audio the user pointed the work at by hand (null = none).
+export function workExtra(db: Db, path: string): WorkExtra | null {
+  const r = db.prepare('SELECT extra_json FROM works WHERE path = ?').get(path) as { extra_json: string | null } | undefined
+  return r?.extra_json ? (JSON.parse(r.extra_json) as WorkExtra) : null
+}
+
+export function setWorkExtra(db: Db, id: number, extra: WorkExtra | null): void {
+  const empty = !extra || (!extra.dirs.length && !extra.files.length)
+  db.prepare('UPDATE works SET extra_json = ? WHERE id = ?').run(empty ? null : JSON.stringify(extra), id)
+}
+
+export function setScanOk(db: Db, ids: number[], ok: boolean): void {
+  const up = db.prepare('UPDATE works SET scan_ok = ? WHERE id = ?')
+  db.transaction(() => ids.forEach((id) => up.run(ok ? 1 : 0, id)))()
+}
+
+export function markRechecked(db: Db, ids: number[], now = Date.now()): void {
+  const up = db.prepare('UPDATE works SET rechecked_at = ? WHERE id = ?')
+  db.transaction(() => ids.forEach((id) => up.run(now, id)))()
+}
+
+// Lengths measured by the player (formats the header probe can't read, or
+// a probe gone wrong) for the tracks the check listed.
+export function setDurations(db: Db, list: { id: number; duration: number }[]): void {
+  // only lengths the check asked for (none read, or far off the track's other versions)
+  const up = db.prepare('UPDATE tracks SET duration = ? WHERE id = ?')
+  db.transaction(() => list.forEach((t) => t.duration > 0 && isFinite(t.duration) && up.run(t.duration, t.id)))()
+}
+
+// Works that may have been scanned wrong: no tracks, a track whose length
+// couldn't be read, or main tracks shorter in all than `minutes`. Works the
+// user marked 정상 come too (ok), to be listed apart. `archives` is filled
+// in by the caller (it reads the folder).
+export function scanSuspects(db: Db, minutes: number): ScanSuspect[] {
+  const works = db.prepare('SELECT id, title, path, extra_json, scan_ok, rechecked_at FROM works').all() as {
+    id: number
+    title: string
+    path: string
+    extra_json: string | null
+    scan_ok: number
+    rechecked_at: number | null
+  }[]
+  const rows = db.prepare('SELECT id, work_id, path, role, group_key, duration FROM tracks').all() as {
+    id: number
+    work_id: number
+    path: string
+    role: string
+    group_key: string
+    duration: number | null
+  }[]
+  const byWork = new Map<number, typeof rows>()
+  for (const t of rows) byWork.set(t.work_id, [...(byWork.get(t.work_id) ?? []), t])
+  const out: ScanSuspect[] = []
+  for (const w of works) {
+    const all = byWork.get(w.id) ?? []
+    const main = all.some((t) => t.role === 'main') ? all.filter((t) => t.role === 'main') : all
+    const known = (d: number | null): d is number => d !== null && d > 0
+    // the longest version of each track (SE 있음 / 없음, wav / mp3 …)
+    const longest = new Map<string, number>()
+    for (const t of all) if (known(t.duration)) longest.set(t.group_key, Math.max(longest.get(t.group_key) ?? 0, t.duration))
+    // a version far shorter than another version of the same track was read
+    // wrong too (a NAS stat gave it another file's size)
+    const off = (t: (typeof all)[number]): boolean => !known(t.duration) || t.duration < (longest.get(t.group_key) ?? 0) * 0.5
+    const unknown = all.filter(off).map((t) => ({ id: t.id, path: t.path }))
+    const duration = [...new Set(main.map((t) => t.group_key))].reduce((n, k) => n + (longest.get(k) ?? 0), 0)
+    if (all.length && !unknown.length && duration >= minutes * 60) continue
+    out.push({
+      id: w.id,
+      title: w.title,
+      path: w.path,
+      tracks: all.length,
+      duration,
+      unknown,
+      archives: 0,
+      extra: w.extra_json ? (JSON.parse(w.extra_json) as WorkExtra) : null,
+      ok: !!w.scan_ok,
+      rechecked: w.rechecked_at !== null
+    })
+  }
+  return out.sort((a, b) => naturalCompare(a.path, b.path))
+}
+
+// Folders works were pointed to by hand: scans don't take them as works.
+export function claimedDirs(db: Db): string[] {
+  const rows = db.prepare('SELECT extra_json FROM works WHERE extra_json IS NOT NULL').all() as { extra_json: string }[]
+  return rows.flatMap((r) => (JSON.parse(r.extra_json) as WorkExtra).dirs)
+}
+
+// Titles saved before tidyTitle took codes out with their brackets
+// ("[] 제목"): tidied when the library opens (quick scans skip unchanged works).
+export function tidySavedTitles(db: Db): number {
+  const rows = db.prepare('SELECT id, title FROM works').all() as { id: number; title: string }[]
+  const up = db.prepare('UPDATE works SET title = ? WHERE id = ?')
+  let n = 0
+  db.transaction(() => {
+    for (const r of rows) {
+      const t = tidyTitle(r.title)
+      if (t && t !== r.title) {
+        up.run(t, r.id)
+        n++
+      }
+    }
+  })()
+  return n
 }

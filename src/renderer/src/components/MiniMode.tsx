@@ -14,6 +14,7 @@ import { useEffect, useRef } from 'react'
 import { VolumeOffIcon, VolumeUpIcon } from './icons'
 import { Cover } from './ui'
 import { leaveMini } from '../miniMode'
+import { isTouch } from '../touch'
 import { trackLabel } from '../workInfo'
 import { hosted, requestHost } from '../embed'
 import { Volume } from './NowBar'
@@ -84,6 +85,7 @@ const POP_COLORS = { bg: '--bg-2', line: '--line', accent: '--accent', track: '-
 function MiniVolume(): JSX.Element {
   const vol = useStore((s) => s.settings?.volume ?? 1)
   const btn = useRef<HTMLButtonElement>(null)
+  const shown = useRef(false)
   useEffect(() => window.api.onVolPopInput((v) => setVolume(v)), [])
   useEffect(() => window.api.volPop({ action: 'value', value: vol }), [vol])
   useEffect(() => () => window.api.volPop({ action: 'hide' }), [])
@@ -99,8 +101,18 @@ function MiniVolume(): JSX.Element {
       className="mini icon tb"
       title="음소거"
       onMouseEnter={show}
-      onMouseLeave={() => window.api.volPop({ action: 'leave' })}
-      onClick={() => setVolume(vol > 0 ? 0 : 1)}
+      onMouseLeave={() => {
+        shown.current = false
+        window.api.volPop({ action: 'leave' })
+      }}
+      // a finger: the first tap opens the bar (a hover would), the next mutes
+      onClick={() => {
+        if (isTouch() && !shown.current) {
+          shown.current = true
+          return show()
+        }
+        setVolume(vol > 0 ? 0 : 1)
+      }}
     >
       {vol > 0 ? <VolumeUpIcon /> : <VolumeOffIcon />}
     </button>

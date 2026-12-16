@@ -41,6 +41,7 @@ export interface Settings {
   theme: 'light' | 'dark'
   autoUpdate: boolean
   pageSize: number // works per library page
+  scanCheckMinutes: number // 스캔 점검: a work shorter than this (minutes) is suspect
   // ---- 자동 자막 · 번역 (Phase 5) ----
   asrEngine: 'groq' | 'local' // 받아쓰기: Groq API or local whisper.cpp
   groqApiKey: string
@@ -130,6 +131,27 @@ export interface CoverChoices {
   auto: string | null // what Envelope chooses itself
   pick: string | null // the user's choice (null = automatic)
   dlsite: string | null // which of them is the DLsite cover
+}
+
+// 스캔 점검: audio pointed to by hand, read with the work's own folder
+export interface WorkExtra {
+  dirs: string[]
+  files: string[]
+}
+
+// 스캔 점검: a work that may have been scanned wrong — no tracks, a length
+// that couldn't be read, or shorter in all than the set minutes
+export interface ScanSuspect {
+  id: number
+  title: string
+  path: string
+  tracks: number
+  duration: number // seconds, the lengths that were read (main tracks)
+  unknown: { id: number; path: string }[] // tracks whose length couldn't be read
+  archives: number // zip / rar / 7z in the folder (no tracks only)
+  extra: WorkExtra | null
+  ok: boolean // 정상 작품 (the user said so)
+  rechecked: boolean // read again by the check and still suspect
 }
 
 export interface WorkSummary {

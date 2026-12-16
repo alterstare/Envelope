@@ -4,7 +4,7 @@
 // shared between the two apps, so it is locked while one of them uses it.
 import { BrowserWindow, dialog, ipcMain, net, protocol, shell } from 'electron'
 import type { CustomScheme, OpenDialogOptions } from 'electron'
-import { createReadStream, mkdirSync, promises as fsp, readFileSync, unlinkSync, writeFileSync } from 'fs'
+import { createReadStream, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { Readable } from 'stream'
 import { Worker } from 'worker_threads'
@@ -14,10 +14,12 @@ import type { ProgressUpdate } from '../core'
 import { NewerDataError } from '../core/db'
 import { isInside, mimeOf, parseRange } from '../core/media'
 import { libraryRoots } from '../shared/roots'
+import { workDir } from '../shared/split'
 import { thumbnail, dominantColour } from '../core/thumbs'
+import { statByHandle } from '../core/library/probe'
 import { IPC, MEDIA_SCHEME } from '../shared/ipc'
 import type { EnvStatus, HostRequest, JobSummary, RemoteCommand } from '../shared/ipc'
-import type { AutoSubOptions, ScriptSubOptions, CoverItem, CoverSaveItem, SetAsideItem, SubExportItem, Cue, GlossaryEntry, RenameItem, SePref, Settings, SubLang, ToolResult, WavItem, WhisperModelId } from '../shared/types'
+import type { AutoSubOptions, ScriptSubOptions, CoverItem, CoverSaveItem, SetAsideItem, SubExportItem, Cue, GlossaryEntry, RenameItem, SePref, Settings, SubLang, ToolResult, WavItem, WhisperModelId, WorkExtra } from '../shared/types'
 
 export interface EnvHostOptions {
   dataDir: string
@@ -80,7 +82,8 @@ function handleMedia(): void {
     }
     let size: number
     try {
-      size = (await fsp.stat(path)).size
+      // through the open file: a stat by path can be another entry's on some NAS shares
+      size = (await statByHandle(path)).size
     } catch {
       return new Response('not found', { status: 404 })
     }
@@ -209,6 +212,35 @@ function registerIpc(): void {
   ipcMain.handle(IPC.notDuplicate, (_e, key: string, ids: number[], label: string) => core.notDuplicate(key, ids, label))
   ipcMain.handle(IPC.planSetAside, (_e, ids: number[]) => core.planSetAside(ids))
   ipcMain.handle(IPC.runSetAside, (_e, items: SetAsideItem[]) => tool(core.runSetAside(items).done, workIds(items)))
+  ipcMain.handle(IPC.scanCheck, () => core.scanCheck())
+  ipcMain.handle(IPC.recheckWorks, async (_e, ids: number[]) => {
+    await core.rescanWorks(ids, true).done
+    changed()
+  })
+  ipcMain.handle(IPC.setDurations, (_e, list: { id: number; duration: number }[]) => {
+    core.setDurations(list)
+    changed()
+  })
+  ipcMain.handle(IPC.markRechecked, (_e, ids: number[]) => core.markRechecked(ids))
+  ipcMain.handle(IPC.setScanOk, (_e, ids: number[], ok: boolean) => core.setScanOk(ids, ok))
+  ipcMain.handle(IPC.pickExtra, async (_e, id: number, kind: 'dir' | 'files') => {
+    const r = await dlgOpen(
+      kind === 'dir'
+        ? { title: '음성 폴더 지정', defaultPath: workDir(core.work(id)?.path ?? ''), properties: ['openDirectory', 'multiSelections'] }
+        : {
+            title: '음성 파일 지정',
+            defaultPath: workDir(core.work(id)?.path ?? ''),
+            properties: ['openFile', 'multiSelections'],
+            filters: [{ name: '음성 · 영상', extensions: ['mp3', 'wav', 'flac', 'm4a', 'aac', 'ogg', 'opus', 'mp4', 'm4v', 'webm'] }]
+          }
+    )
+    return r.canceled ? [] : r.filePaths
+  })
+  ipcMain.handle(IPC.setWorkExtra, async (_e, id: number, extra: WorkExtra | null) => {
+    const r = await core.setWorkExtra(id, extra)
+    changed()
+    return r
+  })
   ipcMain.handle(IPC.planRename, (_e, ids: number[] | null, mode?: 'repair' | 'translate' | 'original') => core.planRename(ids, mode).done)
   // a cover's main colour: only pictures of the library or DLsite covers
   ipcMain.handle(IPC.coverColour, (_e, p: string) =>

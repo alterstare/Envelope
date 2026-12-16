@@ -12,7 +12,7 @@ import { folderRole, isSampleName, labelKey, seOf } from './roles'
 import type { FolderRole } from './roles'
 import { probe } from './probe'
 import { LANG_SUFFIX, SUB_EXTS, langOfName } from '../subtitle'
-import type { SubFile } from '../../shared/types'
+import type { SubFile, WorkExtra } from '../../shared/types'
 import { DUP_DIR } from '../dupes'
 import { splitPath } from '../../shared/split'
 
@@ -175,15 +175,57 @@ export function workTitle(folder: string): { code: string | null; title: string 
   const name = repairSiblings([folder])[0].text
   const m = name.match(CODE)
   if (!m) return { code: null, title: name.trim() }
-  const title = name.replace(m[0], '').replace(/^[\s_\-]+|[\s_\-]+$/g, '')
-  return { code: m[1].toUpperCase(), title: title || m[1].toUpperCase() }
+  return { code: m[1].toUpperCase(), title: tidyTitle(name) || m[1].toUpperCase() }
 }
 
-export async function scanWork(dir: string, known: KnownProbes = new Map()): Promise<ScannedWork> {
+// A title without its work codes: each code goes with the brackets around it
+// ("[RJ01234567] 제목", "(RJ…)", "【RJ…】" …), then brackets left empty and
+// separators at the ends. Idempotent (saved titles are tidied at start too).
+const OPEN = String.raw`[\[(（【「『〔｛{<＜［]`
+const CLOSE = String.raw`[\])）】」』〕｝}>＞］]`
+const ALL_CODES = new RegExp(String.raw`${OPEN}?\s*${CODE.source}\s*${CLOSE}?`, 'gi')
+const EMPTY_PAIR = new RegExp(String.raw`${OPEN}\s*${CLOSE}`, 'g')
+const STARTS_OPEN = new RegExp(`^${OPEN}`)
+const ENDS_CLOSE = new RegExp(`${CLOSE}$`)
+export function tidyTitle(title: string): string {
+  let t = title.replace(ALL_CODES, (whole) => {
+    // a bracket only goes with the code when both sides are there (else it
+    // belongs to the text next to it: "【RJ… 한국어】" keeps 【】)
+    const open = STARTS_OPEN.test(whole)
+    const close = ENDS_CLOSE.test(whole)
+    return open === close ? ' ' : open ? whole[0] : whole[whole.length - 1]
+  })
+  for (let prev = ''; prev !== t; ) [prev, t] = [t, t.replace(EMPTY_PAIR, ' ')]
+  return t.replace(/\s{2,}/g, ' ').replace(/^[\s_\-・~～.,]+|[\s_\-・~～.,]+$/g, '')
+}
+
+// `extra`: audio the user pointed the work at by hand (스캔 점검) — each
+// folder is read as a folder of the work (under its own name), each file
+// as a file at the top.
+export async function scanWork(dir: string, known: KnownProbes = new Map(), extra: WorkExtra | null = null): Promise<ScannedWork> {
   const { code, title } = workTitle(basename(dir))
-  const files: RawFile[] = []
+  let files: RawFile[] = []
   const dirs: string[][] = []
   await walk(dir, [], false, false, files, dirs)
+  if (extra) {
+    for (const d of extra.dirs) {
+      const seg = repairSiblings([basename(d)])[0]
+      dirs.push([seg.text])
+      await walk(d, [seg.text], seg.mojibake, seg.mojibake, files, dirs)
+    }
+    for (const p of extra.files) {
+      try {
+        const st = await fileStat(p)
+        const n = repairSiblings([basename(p)])[0]
+        files.push({ path: p, segs: [], name: n.text, mojibake: n.mojibake, size: st.size, mtime: Math.floor(st.mtimeMs) })
+      } catch {
+        // gone: the check lists the work again
+      }
+    }
+    // a folder or file picked inside one already read
+    const seen = new Set<string>()
+    files = files.filter((f) => !seen.has(f.path) && !!seen.add(f.path))
+  }
 
   // Lost "_" characters: fill from the work title and every other name.
   const refs = [title, ...new Set([...files.map((f) => f.name), ...dirs.flat()])]
@@ -219,7 +261,15 @@ export async function scanWork(dir: string, known: KnownProbes = new Map()): Pro
     }
     const edition = role === 'main' ? roles.map((r) => r.label).filter(Boolean).join(' / ') : ''
     let pr = known.get(f.path)
-    if (!pr || pr.size !== f.size || pr.mtime !== f.mtime) pr = { size: f.size, mtime: f.mtime, ...(await probe(f.path, f.size)) }
+    if (!pr || pr.size !== f.size || pr.mtime !== f.mtime) {
+      const got = await probe(f.path, f.size)
+      // the probe asked the open file: its size / date beat the listing's
+      if (got.size !== undefined) {
+        f.size = got.size
+        f.mtime = got.mtime ?? f.mtime
+      }
+      pr = { size: f.size, mtime: f.mtime, duration: got.duration, bitrate: got.bitrate }
+    }
     tracks.push({
       path: f.path,
       title: t,
@@ -397,7 +447,7 @@ export function splitByTrackCode(w: ScannedWork): ScannedWork[] | null {
   if (byCode.size < 2 || (w.tracks.length - rest.length) / w.tracks.length < SPLIT_MIN_SHARE) return null
   const out: ScannedWork[] = []
   for (const [code, tracks] of byCode) {
-    const name = tracks[0].title.replace(CODE, '').replace(TRACK_LEAD, '').replace(/^[\s_\-]+|[\s_\-]+$/g, '')
+    const name = tidyTitle(tracks[0].title.replace(TRACK_LEAD, ''))
     out.push({ ...w, path: splitPath(w.path, code), code, title: name || code, cover: null, images: [], tracks, mojibake: tracks.some((t) => t.mojibake) })
   }
   if (rest.length) out.push({ ...w, tracks: rest, mojibake: rest.some((t) => t.mojibake) })
